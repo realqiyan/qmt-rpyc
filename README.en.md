@@ -2,7 +2,7 @@
 
 A typed Python bridge to full QMT (BigQMT). The Windows server connects to full QMT through a generated GBK Python 3.6 strategy over a local Windows named pipe; both client and server run on Python 3.9+ without external `xtquant`, `numpy`, `pandas`, or `psutil` dependencies.
 
-Current source version: **0.10.0**. Matching builds are recommended; connection compatibility is checked by contract version and hash. [中文](README.md) · [Architecture](docs/design/architecture.md) · [Operations and fields](docs/api/contract.md)
+Current source version: **0.10.1**. Matching builds are recommended; connection compatibility is checked by contract version and hash. [中文](README.md) · [Architecture](docs/design/architecture.md) · [Operations and fields](docs/api/contract.md)
 
 ## Installation and startup
 
@@ -13,7 +13,7 @@ qmt-rpyc-client init --profile office
 qmt-rpyc-client check --profile office
 ```
 
-Install the client with `python -m pip install "qmt-rpyc==0.10.0"`, then configure it with `qmt-rpyc-client init --profile office`.
+Install the client with `python -m pip install "qmt-rpyc==0.10.1"`, then configure it with `qmt-rpyc-client init --profile office`.
 
 The Windows server requires 64-bit Python 3.9+ and full QMT running the matching generated bridge strategy (GBK, Python 3.6 compatible).
 
@@ -26,7 +26,7 @@ scripts\setup.bat
 
 Source scripts create an editable `.venv` using the checkout `.env`. `start` runs in the background under the current user; use `start --foreground` for debugging. Each Python environment manages one service instance.
 
-For first installation, run `install-server.bat`. It prefers a single adjacent wheel, otherwise the pinned release (currently 0.10.0; release candidates come from TestPyPI, stable releases from PyPI), installs into `%LOCALAPPDATA%\qmt-rpyc\venv`, preserves configuration, and prints next commands. It refuses to overwrite an existing installation. Use the installed `%LOCALAPPDATA%\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe` with `start`, `stop`, `restart`, `status`, or `update` thereafter. `restart` preserves the original non-secret overrides of a running instance and uses current configuration/environment on a cold start. `status` distinguishes process state, RPC readiness and QMT connectivity; local process state remains available without RPC.
+For first installation, run `install-server.bat`. It prefers a single adjacent wheel, otherwise the pinned release (currently 0.10.1; release candidates come from TestPyPI, stable releases from PyPI), installs into `%LOCALAPPDATA%\qmt-rpyc\venv`, preserves configuration, and prints next commands. It refuses to overwrite an existing installation. Use the installed `%LOCALAPPDATA%\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe` with `start`, `stop`, `restart`, `status`, or `update` thereafter. `restart` preserves the original non-secret overrides of a running instance and uses current configuration/environment on a cold start. `status` distinguishes process state, RPC readiness and QMT connectivity; local process state remains available without RPC.
 
 ### Local updates
 
@@ -36,7 +36,7 @@ See [local update design](docs/design/software-update.md) for the mechanism and 
 qmt-rpyc-client update
 qmt-rpyc-server update
 qmt-rpyc-server update --pre
-qmt-rpyc-server update --version 0.10.0
+qmt-rpyc-server update --version 0.10.1
 ```
 
 Updates affect the current local Python environment only. Stable releases come from official PyPI; `--pre` or an explicit prerelease version selects official TestPyPI for qmt-rpyc, while third-party dependencies come from official PyPI. Explicit versions may downgrade. Default updates never downgrade. Unchanged versions leave the service untouched. Editable installations must be updated through Git instead.
@@ -58,14 +58,14 @@ For first installation, extract the complete Windows Release ZIP with the instal
 & "$env:LOCALAPPDATA\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe" start
 ```
 
-The managed server configuration lives in `%LOCALAPPDATA%\qmt-rpyc\config.env` (`QMT_RPYC_ADAPTER=bigqmt` by default; legacy keys in older config files are ignored silently). Client profiles use the platform configuration directory; credentials use the system keyring or `QMT_RPYC_AUTH_KEY`.
+The managed server configuration lives in `%LOCALAPPDATA%\qmt-rpyc\config.env` (`QMT_RPYC_ADAPTER=bigqmt` by default; legacy keys in older config files are ignored silently). Client profiles use the platform configuration directory and store non-secret connection settings by default; provide credentials through `QMT_RPYC_AUTH_KEY` (or pass `--store-plaintext` to `init` to write them to the `0600` `client.toml`). When connection environment variables such as `QMT_RPYC_HOST` and `QMT_RPYC_AUTH_KEY` are set, the default profile works without a `client.toml` file.
 
 Server environment variables override the selected configuration file (`--config PATH` or the default). Importing an existing `.env` without prompts requires `init --non-interactive --yes`.
 
 With `.[dev]` installed, `python -m build` creates a wheel/sdist; the release workflow separately assembles the Windows ZIP. For a first server installation from PyPI:
 
 ```bat
-py -3 -m pip install --index-url https://pypi.org/simple "qmt-rpyc[server]==0.10.0"
+py -3 -m pip install --index-url https://pypi.org/simple "qmt-rpyc[server]==0.10.1"
 ```
 
 ## Full QMT strategy deployment

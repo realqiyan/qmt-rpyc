@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-06
+
+- Public contract and BigQMT bridge compatibility identifiers remain 10.
+- Remove the `keyring` dependency and all system keychain lookups from client
+  profile storage to avoid macOS Keychain authorization prompts.
+- Default `qmt-rpyc-client init` to `secret_store = "env"` (reading
+  `QMT_RPYC_AUTH_KEY` at runtime, with `--store-plaintext` remaining opt-in),
+  and allow the default profile to resolve directly from `QMT_RPYC_*`
+  environment variables without creating `client.toml`.
+
 ## [0.10.0] - 2026-12-06
 
 - Public contract and BigQMT bridge compatibility identifiers advance to 10.
