@@ -8,6 +8,14 @@ def encode_default(value):
         return [encode_default(item) for item in value]
     return value
 
+def _type_name(value_type):
+    name = getattr(value_type, "__name__", None) or getattr(value_type, "_name", None)
+    if name:
+        return name
+    raw = str(value_type)
+    return raw[7:] if raw.startswith("typing.") else raw
+
+
 def schema(value_type, bindings=None):
     bindings = bindings or {}
     if isinstance(value_type, TypeVar):
@@ -28,7 +36,7 @@ def schema(value_type, bindings=None):
             members[descriptor.name] = item
         return {"model": concrete.__name__, "fields": members, "extra": "forbid"}
     if origin is not None:
-        return {"type": getattr(origin, "__name__", str(origin)), "args": [
+        return {"type": _type_name(origin), "args": [
             schema(arg, bindings) if isinstance(arg, (type, TypeVar)) or get_origin(arg) else
             ("..." if arg is Ellipsis else arg) for arg in args]}
-    return {"type": getattr(value_type, "__name__", str(value_type))}
+    return {"type": _type_name(value_type)}
