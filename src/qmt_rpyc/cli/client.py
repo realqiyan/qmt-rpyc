@@ -12,7 +12,6 @@ from qmt_rpyc.config import (
     DEFAULT_PROFILE,
     delete_profile,
     load_profiles,
-    probe_keyring,
     save_profile,
 )
 from qmt_rpyc.contracts.downloads import TaskRef
@@ -55,42 +54,27 @@ def _cmd_init(args):
         raw_port = args.port or input(
             "Server port [{}]: ".format(default_port)
         ).strip() or default_port
-    secret = os.environ.get("QMT_RPYC_AUTH_KEY")
-    if not secret:
-        if args.non_interactive:
+    store_plaintext = args.store_plaintext
+    secret = None
+    if store_plaintext:
+        secret = os.environ.get("QMT_RPYC_AUTH_KEY")
+        if not secret:
+            if args.non_interactive:
+                raise ValueError(
+                    "QMT_RPYC_AUTH_KEY is required in non-interactive mode "
+                    "with --store-plaintext"
+                )
+            secret = getpass.getpass("Authentication key: ")
+        if not secret.strip() or secret == "your-secret-key-here":
             raise ValueError(
-                "QMT_RPYC_AUTH_KEY is required in non-interactive mode"
+                "authentication key must not be empty or use the placeholder"
             )
-        secret = getpass.getpass("Authentication key: ")
-    if not secret.strip() or secret == "your-secret-key-here":
-        raise ValueError(
-            "authentication key must not be empty or use the placeholder"
-        )
     port = int(raw_port)
     if not 1 <= port <= 65535:
         raise ValueError("server port must be between 1 and 65535")
     timeout = float(args.timeout or existing.get("timeout", 30))
     if timeout <= 0:
         raise ValueError("timeout must be greater than zero")
-
-    store_plaintext = args.store_plaintext
-    if not store_plaintext:
-        ok, detail = probe_keyring()
-        if not ok:
-            print(
-                "System keyring unavailable: {}".format(detail),
-                file=sys.stderr,
-            )
-            if args.non_interactive:
-                raise RuntimeError(
-                    "keyring unavailable; pass --store-plaintext explicitly"
-                )
-            answer = input(
-                "Store the key in the protected config file? [y/N]: "
-            ).strip().lower()
-            if answer not in ("y", "yes"):
-                raise RuntimeError("profile was not saved")
-            store_plaintext = True
 
     values = {
         "host": host,
@@ -104,15 +88,18 @@ def _cmd_init(args):
     path = save_profile(
         profile, values, secret=secret, store_plaintext=store_plaintext
     )
+    next_steps = [
+        "qmt-rpyc-client check --profile {}".format(profile),
+        "qmt-rpyc-client api --profile {} list market".format(profile),
+    ]
+    if not store_plaintext:
+        next_steps.insert(0, "export QMT_RPYC_AUTH_KEY='<server-auth-key>'")
     _emit({
         "status": "ok",
         "profile": profile,
         "config_path": str(path),
-        "secret_store": "config" if store_plaintext else "keyring",
-        "next_steps": [
-            "qmt-rpyc-client check --profile {}".format(profile),
-            "qmt-rpyc-client api --profile {} list market".format(profile),
-        ],
+        "secret_store": "config" if store_plaintext else "env",
+        "next_steps": next_steps,
     }, args.compact)
 
 
@@ -134,7 +121,7 @@ def _cmd_profile(args):
             raise KeyError("profile {!r} does not exist".format(args.name))
         if not args.yes:
             answer = input(
-                "Delete profile {!r} and its stored credential? [y/N]: ".format(
+                "Delete profile {!r}? [y/N]: ".format(
                     args.name
                 )
             ).strip().lower()
@@ -277,8 +264,16 @@ def build_parser():
     _add_connection_options(init)
     for flag in ('ca-certs', 'certfile', 'keyfile'):
         init.add_argument('--' + flag)
-    for flag in ('store-plaintext', 'non-interactive'):
-        init.add_argument('--' + flag, action='store_true')
+    init.add_argument(
+        '--store-plaintext',
+        action='store_true',
+        help='store auth_key in the 0600 client config file instead of reading QMT_RPYC_AUTH_KEY at runtime',
+    )
+    init.add_argument(
+        '--non-interactive',
+        action='store_true',
+        help='do not prompt for missing values',
+    )
     init.set_defaults(func=_cmd_init)
     profile = sub.add_parser('profile', help='manage saved profiles')
     profile.add_argument('--compact', action='store_true')

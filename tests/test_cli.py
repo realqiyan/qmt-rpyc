@@ -56,6 +56,18 @@ def test_request_file_and_download_creation(monkeypatch, tmp_path, capsys):
     assert seen == ['downloads.start_index_weights']
 
 
+def test_profile_initialization_defaults_to_env_secret_store(monkeypatch, capsys):
+    saved = []
+    monkeypatch.delenv('QMT_RPYC_AUTH_KEY', raising=False)
+    monkeypatch.setattr(cli, 'load_profiles', lambda: {})
+    monkeypatch.setattr(cli, 'save_profile', lambda *a, **kw: saved.append((a, kw)) or '/tmp/profile')
+    assert cli.main(['init', '--non-interactive', '--host', '10.0.0.8']) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['secret_store'] == 'env'
+    assert saved[0][1]['secret'] is None
+    assert saved[0][1]['store_plaintext'] is False
+
+
 def test_profile_initialization_retains_secret_storage_controls(monkeypatch, capsys):
     saved = []
     monkeypatch.setenv('QMT_RPYC_AUTH_KEY', 'synthetic-secret')
@@ -64,4 +76,13 @@ def test_profile_initialization_retains_secret_storage_controls(monkeypatch, cap
     assert cli.main(['init', '--non-interactive', '--store-plaintext']) == 0
     output = capsys.readouterr().out
     assert 'synthetic-secret' not in output
+    assert json.loads(output)['secret_store'] == 'config'
     assert saved[0][1]['secret'] == 'synthetic-secret'
+    assert saved[0][1]['store_plaintext'] is True
+
+
+def test_profile_initialization_store_plaintext_requires_key(monkeypatch, capsys):
+    monkeypatch.delenv('QMT_RPYC_AUTH_KEY', raising=False)
+    monkeypatch.setattr(cli, 'load_profiles', lambda: {})
+    assert cli.main(['init', '--non-interactive', '--store-plaintext']) == cli.EXIT_USAGE
+    assert 'QMT_RPYC_AUTH_KEY' in capsys.readouterr().err
