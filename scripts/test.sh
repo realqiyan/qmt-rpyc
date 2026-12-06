@@ -3,8 +3,7 @@
 # qmt-rpyc Client Test Suite (cross-platform)
 #
 # Runs tests that only depend on contracts, client and transport packages.
-# No numpy, pandas, or xtquant required — works on Linux,
-# macOS, and Windows (Git Bash / WSL).
+# Works on Linux, macOS, and Windows (Git Bash / WSL).
 #
 # Prerequisites:
 #   - Python >= 3.9
@@ -31,7 +30,6 @@ CLIENT_TESTS=(
     "tests/test_update.py"
     "tests/test_auth_limiter.py"
     "tests/test_datetime_boundaries.py"
-    "tests/test_event_bus.py"
 )
 
 echo "=== qmt-rpyc client test suite ==="
@@ -40,7 +38,7 @@ echo ""
 cd "$PROJECT_DIR"
 
 # Make sure project root is on PYTHONPATH so server/ modules
-# used by auth_limiter / datetime_boundaries / event_bus tests are
+# used by auth_limiter / datetime_boundaries tests are
 # importable from a dev checkout.
 export PYTHONPATH="$PROJECT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 

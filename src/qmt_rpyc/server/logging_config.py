@@ -16,7 +16,7 @@ class _ConsoleFilter(logging.Filter):
         )
 
 
-def setup_logging(log_dir="logs", verbose=False):
+def setup_logging(log_dir="logs", verbose=False, console=True):
     root = logging.getLogger()
     for handler in root.handlers:
         if getattr(handler, "_qmt_rpyc_handler", False):
@@ -31,14 +31,15 @@ def setup_logging(log_dir="logs", verbose=False):
         when="midnight", backupCount=7, encoding="utf-8")
     file_handler.setFormatter(fmt)
 
-    console = logging.StreamHandler()
-    console.setLevel(logging.DEBUG if verbose else logging.INFO)
-    console.setFormatter(fmt)
-    if not verbose:
-        console.addFilter(_ConsoleFilter())
-
     root.setLevel(logging.DEBUG if verbose else logging.INFO)
     file_handler._qmt_rpyc_handler = True
-    console._qmt_rpyc_handler = True
     root.addHandler(file_handler)
-    root.addHandler(console)
+
+    if console:
+        console_handler = logging.StreamHandler()
+        console_handler.setLevel(logging.DEBUG if verbose else logging.INFO)
+        console_handler.setFormatter(fmt)
+        if not verbose:
+            console_handler.addFilter(_ConsoleFilter())
+        console_handler._qmt_rpyc_handler = True
+        root.addHandler(console_handler)

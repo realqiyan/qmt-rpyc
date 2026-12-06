@@ -92,7 +92,13 @@ def decode(model_type, value, _bindings=None):
             return datetime.fromisoformat(value[:-1] + "+00:00")
         except ValueError as exc:
             raise ProtocolError("invalid UTC instant") from exc
-    if origin in (tuple, list):
+    if origin is list:
+        if type(value) is not list:
+            raise ProtocolError("expected JSON array")
+        if len(args) != 1:
+            raise ProtocolError("unsupported list annotation: " + str(model_type))
+        return [decode(args[0], item, bindings) for item in value]
+    if origin is tuple:
         if type(value) is not list:
             raise ProtocolError("expected JSON array")
         if len(args) == 2 and args[1] is Ellipsis:

@@ -112,6 +112,8 @@ class StrategyRuntime:
                 # read. Old service builds ignore this private extra field.
                 row['_instrument'] = self._context('get_instrumentdetail', code)
             return row
+        except NotImplementedError:
+            raise
         except Exception:
             logging.getLogger(__name__).warning('Option record read failed for %s', code, exc_info=True)
             return {'_read_error': True}

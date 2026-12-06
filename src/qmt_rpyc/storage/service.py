@@ -166,7 +166,14 @@ class PersistentData:
 
     def bounds(self, request, context=None):
         today = (context or QueryTime(self.clock())).today
-        return request.start or FULL_START, request.end or (FULL_END if isinstance(request, DividendQuery) else today)
+        start = request.start or FULL_START
+        if request.end is not None:
+            end = request.end
+        elif isinstance(request, DividendQuery):
+            end = FULL_END
+        else:
+            end = max(today, request.start) if request.start is not None else today
+        return start, end
 
     @staticmethod
     def proven_end(coverage):
@@ -210,17 +217,29 @@ class PersistentData:
         start, end = self.bounds(request, context)
         if not request.refresh:
             cached = self.read(partition, start, end, category, state, state_category, context)
-            if cached is not None and not gaps(start, end, cached.coverage) and (not state or cached.state_updated):
-                rows = tuple(row for row in cached.rows if start <= row_date(row) <= end)
-                count = getattr(request, 'count', None)
-                return (rows[-count:] if count else rows), None
+            if cached is not None:
+                hit = (cached.state_updated is not None) if state else (not gaps(start, end, cached.coverage))
+                if hit:
+                    rows = tuple(row for row in cached.rows if start <= row_date(row) <= end)
+                    count = getattr(request, 'count', None)
+                    return (rows[-count:] if count else rows), None
         rows = tuple(load())
         if any(not start <= row_date(row) <= end for row in rows):
             raise ValueError('source result outside query interval')
         if category == 'trading_dates':
             return rows, self.historical_write(partition, request, rows, start, end, context, row_date)
+        if partition.dataset == 'dividend_events' and end >= context.today:
+            historical_end = context.today - DAY
+            if start > historical_end:
+                return rows, None
+            closed = tuple(row for row in rows if row_date(row) <= historical_end)
+            closed_request = replace(request, end=historical_end)
+            proof = self.evidence.assess(partition.dataset, closed_request, closed, start, historical_end)
+            return rows, Write(partition, rows, start, end, proof.reusable, context.started, state,
+                               coverage_end=historical_end, preserve_coverage=not request.refresh)
         proof = self.evidence.assess(partition.dataset, request, rows, start, end)
-        return rows, Write(partition, rows, start, end, proof.reusable, context.started, state)
+        return rows, Write(partition, rows, start, end, proof.reusable, context.started, state,
+                           preserve_coverage=not request.refresh)
 
     def historical_write(self, partition, request, rows, start, end, context, row_date):
         """Only days closed when acquisition began may enter historical storage."""
@@ -231,13 +250,16 @@ class PersistentData:
         query = replace(request, end=end) if request.end is not None else request
         calendar = partial(self.calendar, query, start, end, context) if partition.dataset == 'daily_bars' else None
         proof = self.evidence.assess(partition.dataset, query, closed, start, end, calendar)
-        return Write(partition, closed, start, end, proof.reusable, context.started)
+        if not proof.reusable and (start == FULL_START or getattr(request, 'count', None) is not None or not closed):
+            return None
+        return Write(partition, closed, start, end, proof.reusable, context.started,
+                     preserve_coverage=not request.refresh)
 
     def trading_dates(self, request, context=None):
         with self.locks.hold(('calendar', request.market)):
             context = context or QueryTime(self.clock())
             today = context.today
-            if request.end and request.end > today:
+            if (request.end and request.end > today) or (request.start and request.start > today):
                 raise ProviderError('INVALID_ARGUMENTS', 'market.get_trading_dates', 'future calendar coverage is not verified')
             start, end = self.bounds(request, context)
             if request.refresh or request.count is not None or request.start is None or end != today:
@@ -280,9 +302,12 @@ class PersistentData:
 
     def dividends(self, request):
         with self.locks.hold(('security', request.code)):
+            context = QueryTime(self.clock())
+            unbounded = request.start is None and request.end is None
+            state, state_category = ('adjustment', 'adjustment_events') if unbounded else ('', None)
             rows, write = self.range_read(Partition('dividend_events', request.code), request, 'dividend_events',
                 lambda: self.call('reference.get_dividend_events', self.source.reference.get_dividend_events, request),
-                lambda row: row.event_date)
+                lambda row: row.event_date, state=state, state_category=state_category, context=context)
             self.repository.write((write,) if write else ())
             return rows
 
@@ -344,7 +369,7 @@ class PersistentData:
         """
         if request.count is not None:
             return replace(request, end=request.end or today)
-        end = request.end or today
+        end = request.end or (max(today, request.start) if request.start is not None else today)
         start = request.start or end - timedelta(days=DAYS_PER_YEAR)
         first = listed.get(code)
         return replace(request, start=first if first is not None and start < first <= end else start, end=end)
@@ -421,7 +446,7 @@ class PersistentData:
             return self._source_daily(request, events, event_proven, event_writes, context)
         # Closed count queries resolve their actual suffix start in _history_bars;
         # _answer checks support against that boundary instead of date.min.
-        if tail_start is not None and not self.derivable(request, events, start, end):
+        if tail_start is not None and request.count is None and not self.derivable(request, events, start, end):
             # An adjustment this bridge cannot reproduce locally, so the still-open day
             # and the whole window keep the source's own factors in one call.
             return self._source_daily(request, events, event_proven, event_writes, context)
@@ -516,20 +541,20 @@ class PersistentData:
                 if request.event_cutoff is not None:
                     return self._cutoff_failure(code)
                 return self._source_answer(request, writes)
-        if request.event_cutoff is not None:
-            return self._cutoff_failure(code)
         if (request.adjustment == 'front'
                 and self.relevant_events(request, events, start, end)
                 and any(write.partition.dataset == 'daily_bars' and not write.reusable for write in writes)):
             # A gap response already failed the coverage check. Reading the same
             # raw window again cannot prove front safe; keep the original query.
+            if request.event_cutoff is not None:
+                return self._cutoff_failure(code)
             return self._source_answer(request, writes)
         # Unknown filling/event cases use the exact original query; no partial concatenation.
         return self._source_daily(request, events, event_proven, writes, context)
 
     def _derive(self, request, code, start, end, rows, events, writes, context):
         sessions = None
-        if request.adjustment == 'front' and self.relevant_events(request, events, start, end):
+        if rows and request.adjustment == 'front' and self.relevant_events(request, events, start, end):
             # Native front can depend on the query beginning when events fall in a
             # gap between actual bars. Filled rows cannot prove that gap harmless.
             sessions = self.calendar(request, start, end, context)
@@ -544,7 +569,9 @@ class PersistentData:
         adjusted = self.adjustment.derive(rows, self._cut_events(request, events), request.adjustment)
         if request.fill_data:
             if sessions is None:
-                sessions = self.trading_dates(TradingDatesRequest(market, start, end), context)
+                sessions = self.calendar(request, start, end, context)
+                if sessions is None:
+                    raise UnsupportedDerivation('calendar unavailable for fill_data')
             adjusted = self.fill.derive(adjusted, sessions, True)
         if request.count is not None:
             # A counted request counts filled rows too, so the trim follows the filling.
@@ -566,21 +593,31 @@ class PersistentData:
         raw_request = replace(request, adjustment='none', fill_data=False, event_cutoff=None)
         start, end = self.bounds(raw_request, context)
         # A future bound is never provable, so it keeps the source's own answer.
+        deferred_count_front = (
+            end <= today
+            and request.count is not None
+            and request.adjustment.startswith('front')
+            and (request.event_cutoff is not None or event_proven)
+        )
         derivable = end <= today and self.may_derive(request, events, start, end, event_proven)
-        if request.event_cutoff is not None and not derivable:
+        if request.event_cutoff is not None and not (derivable or deferred_count_front):
             return self._cutoff_failure(request.codes[0])
-        if not (derivable or request.refresh):
+        if not (derivable or deferred_count_front or request.refresh):
             return self._source_answer(request, writes)
         raw = self.call('market.get_daily_bars', self.source.market.get_daily_bars, raw_request).items[0]
         if isinstance(raw, Failure):
             return raw
         write = self.raw_write(raw_request, raw.value.rows, context.started)
         staged = writes + ((write,) if write else ())
+        if request.count is not None:
+            # A counted read has no beginning of its own: its span is the rows it
+            # returned, which is what event checks, filling, and the trim work over.
+            start = raw.value.rows[0].trade_date if raw.value.rows else end
+        if deferred_count_front:
+            derivable = (not raw.value.rows and not request.fill_data) or self.may_derive(request, events, start, end, event_proven)
+            if request.event_cutoff is not None and not derivable:
+                return self._cutoff_failure(request.codes[0])
         if derivable:
-            if request.count is not None and raw.value.rows:
-                # A counted read has no beginning of its own: its span is the rows it
-                # returned, which is what the filling and the trim then work over.
-                start = raw.value.rows[0].trade_date
             try:
                 return self._derive(request, request.codes[0], start, end, raw.value.rows, events, staged, context)
             except UnsupportedDerivation:

@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-06
+
+- Public contract and BigQMT bridge compatibility identifiers advance to 10.
+  Clients, servers, and the generated BigQMT strategy must be upgraded together.
+- Remove the `xtquant_2_0_6_1` / MiniQMT adapter, `sdk_loader`, `qmt-rpyc-server
+  xtquant` and `api dump` commands, and native `numpy`/`pandas`/`psutil` server
+  dependencies; `bigqmt` is now the default and sole adapter on Python 3.9+.
+- Add `SERVER_DRAINING` to `OperationError.error_type` so draining rejections
+  decode as typed `QmtError` instead of `OutcomeUnknownError(INVALID_RESULT)`.
+- Harden BigQMT bridge transport, connection recovery, winpipe handle retention,
+  trading reconciliation/deduplication, daily-bar batch chunking, option detail
+  prefetching, worker-thread TLS handshakes, background logging, and secret
+  handling in `process.json`.
+- Fix persistent-cache dividend coverage for open intervals, non-refresh/count
+  fallback coverage preservation, and `event_cutoff` local derivation with
+  suspension days or empty counted windows.
+
 ## [0.9.2] - 2026-10-03
 
 - Public contract and BigQMT bridge compatibility identifiers remain 9.

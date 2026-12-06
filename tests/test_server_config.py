@@ -38,13 +38,27 @@ def test_environment_overrides_file_without_rewriting_it(clean_env, tmp_path, mo
 @pytest.mark.parametrize('name,value', [
     ('QMT_RPYC_PORT', '0'),
     ('QMT_RPYC_BIGQMT_TIMEOUT', '121'),
-    ('QMT_SESSION_ID', '-1'),
+    ('QMT_HEARTBEAT_INTERVAL', '0'),
     ('QMT_RPYC_DEBUG', 'maybe'),
 ])
 def test_invalid_environment_still_rejected(clean_env, tmp_path, monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=name):
         config.load_config(tmp_path / 'absent.env')
+
+
+def test_legacy_xtquant_keys_in_config_are_ignored(clean_env, tmp_path):
+    path = tmp_path / 'legacy.env'
+    path.write_text(
+        'QMT_PATH=C:/old/userdata_mini\n'
+        'QMT_XTQUANT_PATH=C:/old/xtquant\n'
+        'QMT_SESSION_ID=not-even-an-int\n'
+        'QMT_RPYC_AUTH_KEY=valid-key\n',
+        encoding='utf-8',
+    )
+    loaded = config.load_config(path)
+    assert loaded['adapter'] == 'bigqmt'
+    assert loaded['auth_key'] == 'valid-key'
 
 
 def test_missing_optional_credentials_remain_none(clean_env, tmp_path):

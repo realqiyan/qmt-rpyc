@@ -2,9 +2,9 @@
 
 The source calendar is authoritative only for an explicitly bounded past query. Bars
 are reusable only with one actual bar for every source session. Missing sessions may
-be suspensions or data not downloaded yet; they remain unknown. Financial/event
-completeness for xtquant has no deployed attestation and remains observed;
-BigQMT's explicit event collection has its own evidence rule below.
+be suspensions or data not downloaded yet; they remain unknown. Financial
+completeness has no deployed attestation and remains observed; BigQMT's explicit
+event collection has its own evidence rule below.
 """
 import logging
 from qmt_rpyc.contracts.market import TradingDatesRequest
@@ -61,8 +61,12 @@ class BigQmtCoverage(QmtCoverage):
         if dataset == 'dividend_events':
             # ReferenceAdapter reads the complete explicit event-pair collection
             # before applying request dates locally, validating even excluded rows.
-            # This is source-view coverage, not proof of all real-world events.
-            valid = (len({row.source_event_at for row in rows}) == len(rows)
+            # Only closed historical intervals (end < today) may claim permanent
+            # reusable coverage; open or current-day queries must recheck daily.
+            today = self.clock().astimezone(SHANGHAI).date()
+            valid = (start <= end < today
+                     and len({row.source_event_at for row in rows}) == len(rows)
                      and all(start <= row.event_date <= end for row in rows))
-            return Evidence(valid, 'validated full source event collection, filtered locally')
+            return Evidence(valid, 'validated full source event collection, filtered locally' if valid
+                            else 'open, unfinished, or invalid source event collection')
         return super().assess(dataset, request, rows, start, end, calendar)

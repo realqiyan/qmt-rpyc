@@ -80,6 +80,8 @@ class Write:
     updated: datetime
     state: str = ''
     invalidate_financial: bool = False
+    coverage_end: Optional[date] = None
+    preserve_coverage: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,7 +202,8 @@ class Repository:
                 if state:
                     value = db.execute('SELECT updated_at FROM cache_state WHERE source_scope=? AND dataset=? '
                         'AND entity=? AND basis=? AND state=?', self._key(partition) + (state,)).fetchone()
-                    if value and (state_policy or policy).valid(instant(value[0]), now):
+                    if value and policy.valid(instant(value[0]), now) and (
+                            state_policy is None or state_policy.valid(instant(value[0]), now)):
                         updated = instant(value[0])
                 return Snapshot(tuple(rows), coverage, updated)
         except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, codec.ProtocolError):
@@ -226,25 +229,28 @@ class Repository:
         p, dataset = write.partition, DATASETS[write.partition.dataset]
         key = self._key(p)
         a,b = write.start.toordinal(), write.end.toordinal()
-        if a>b:
+        cov_end = write.coverage_end if write.coverage_end is not None else write.end
+        cov_b = cov_end.toordinal()
+        if a>b or cov_b>b:
             raise ValueError('invalid storage interval')
         generation = uuid.uuid4().hex
         updated = write.updated.isoformat()
         if write.invalidate_financial:
             db.execute('DELETE FROM cache_coverage WHERE source_scope=? AND dataset=? AND entity=?', key[:3])
             db.execute('DELETE FROM cache_state WHERE source_scope=? AND dataset=? AND entity=?', key[:3])
-        else:
-            # Split overlapping intervals, retaining the ORIGINAL timestamp on both tails.
-            previous = db.execute('SELECT rowid,start_day,end_day,reusable,generation,updated_at FROM cache_coverage '
-                'WHERE source_scope=? AND dataset=? AND entity=? AND basis=? AND start_day<=? AND end_day>=?', key+(b,a)).fetchall()
-            for rowid,lo,hi,reusable,old_generation,old_updated in previous:
-                db.execute('DELETE FROM cache_coverage WHERE rowid=?', (rowid,))
-                for left,right in ((lo,a-1),(b+1,hi)):
-                    if left<=right:
-                        db.execute('INSERT INTO cache_coverage VALUES (?,?,?,?,?,?,?,?,?)',
-                                   key+(left,right,reusable,old_generation,old_updated))
-        # Observations invalidate coverage but do not delete absent source rows.
-        # A later verified replacement removes the entire covered range.
+        elif not (write.preserve_coverage and not write.reusable):
+            clear_b = b if write.reusable else cov_b
+            if a <= clear_b:
+                # Split overlapping intervals, retaining the ORIGINAL timestamp on both tails.
+                previous = db.execute('SELECT rowid,start_day,end_day,reusable,generation,updated_at FROM cache_coverage '
+                    'WHERE source_scope=? AND dataset=? AND entity=? AND basis=? AND start_day<=? AND end_day>=?', key+(clear_b,a)).fetchall()
+                for rowid,lo,hi,reusable,old_generation,old_updated in previous:
+                    db.execute('DELETE FROM cache_coverage WHERE rowid=?', (rowid,))
+                    for left,right in ((lo,a-1),(clear_b+1,hi)):
+                        if left<=right:
+                            db.execute('INSERT INTO cache_coverage VALUES (?,?,?,?,?,?,?,?,?)',
+                                       key+(left,right,reusable,old_generation,old_updated))
+        # Observations invalidate coverage only on explicit refresh; verified replacements remove the range.
         if write.reusable:
             db.execute('DELETE FROM '+dataset.table+' WHERE source_scope=? AND entity=? AND basis=? AND day BETWEEN ? AND ?',
                        (self.scope,p.entity,p.basis,a,b))
@@ -263,7 +269,9 @@ class Repository:
             db.execute('INSERT OR REPLACE INTO '+dataset.table+' (source_scope,entity,basis,day,position,generation,updated_at,'+cols+') VALUES ('+
                        ','.join('?' for _ in range(7+len(values)))+')',
                        (self.scope,p.entity,p.basis,day.toordinal(),position,generation,updated)+values)
-        db.execute('INSERT INTO cache_coverage VALUES (?,?,?,?,?,?,?,?,?)',key+(a,b,int(write.reusable),generation,updated))
-        db.execute('DELETE FROM cache_state WHERE source_scope=? AND dataset=? AND entity=? AND basis=?',key)
-        if write.state and write.reusable:
-            db.execute('INSERT INTO cache_state VALUES (?,?,?,?,?,?,?)',key+(write.state,updated,generation))
+        if not (write.preserve_coverage and not write.reusable) and a <= cov_b:
+            db.execute('INSERT INTO cache_coverage VALUES (?,?,?,?,?,?,?,?,?)',key+(a,cov_b,int(write.reusable),generation,updated))
+        if not (write.preserve_coverage and not write.reusable):
+            db.execute('DELETE FROM cache_state WHERE source_scope=? AND dataset=? AND entity=? AND basis=?',key)
+            if write.state and write.reusable:
+                db.execute('INSERT INTO cache_state VALUES (?,?,?,?,?,?,?)',key+(write.state,updated,generation))

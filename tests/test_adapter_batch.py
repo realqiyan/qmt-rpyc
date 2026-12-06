@@ -1,23 +1,13 @@
-"""Both adapters retain the same batch isolation and failure semantics."""
+"""BigQMT batch execution preserves order, isolation, and failure semantics."""
 from collections import Counter
 
 import pytest
 
-from qmt_rpyc.adapters.bigqmt.conversions import batch as bigqmt_batch
+from qmt_rpyc.adapters.bigqmt.conversions import batch
 from qmt_rpyc.adapters.errors import ItemFailure, ProviderError
-from qmt_rpyc.adapters.xtquant_2_0_6_1.source import SdkSource
 
 
-@pytest.fixture(params=['bigqmt', 'xtquant'])
-def batch(request):
-    if request.param == 'bigqmt':
-        return bigqmt_batch
-    source = object.__new__(SdkSource)
-    source.workers = 2
-    return source.batch
-
-
-def test_batch_preserves_order_and_isolates_errors_without_retries(batch):
+def test_batch_preserves_order_and_isolates_errors_without_retries():
     calls = []
     def read(code):
         calls.append(code)
@@ -41,7 +31,7 @@ def test_batch_preserves_order_and_isolates_errors_without_retries(batch):
 
 
 @pytest.mark.parametrize('category', ['NOT_CONNECTED', 'API_UNAVAILABLE'])
-def test_batch_connection_and_capability_errors_still_propagate(batch, category):
+def test_batch_connection_and_capability_errors_still_propagate(category):
     calls = []
     def read(code):
         calls.append(code)
@@ -52,7 +42,7 @@ def test_batch_connection_and_capability_errors_still_propagate(batch, category)
     assert calls == ['one']
 
 
-def test_empty_batch_never_reads_source(batch):
+def test_empty_batch_never_reads_source():
     def read(code):
         pytest.fail('empty batch must not read')
     assert batch((), int, read).items == ()

@@ -1,6 +1,7 @@
 """Instrument records preserve missing source facts instead of deriving them."""
 from datetime import date
 from concurrent.futures import ThreadPoolExecutor
+import logging
 from typing import Callable, Mapping, Optional, Protocol, Sequence, Tuple
 
 from qmt_rpyc.adapters.errors import ItemFailure, ProviderError
@@ -9,6 +10,8 @@ from qmt_rpyc.contracts.instruments import Instrument, TradingReference
 from qmt_rpyc.contracts.options import ExpiryDatesRequest
 from . import conversions as v
 from .options import OptionsAdapter
+
+logger = logging.getLogger(__name__)
 
 
 class InstrumentReader(Protocol):
@@ -47,15 +50,44 @@ class InstrumentsAdapter:
         return tuple(code for code, active in zip(codes, available) if active)
 
     def get_details(self, request: CachedCodesRequest) -> BatchResult[Instrument]:
+        prefetched = {}
+        batch_option = getattr(self.reader, 'get_option_details', None)
+        if len(request.codes) > 1 and callable(batch_option):
+            for offset in range(0, len(request.codes), 16):
+                chunk = request.codes[offset:offset + 16]
+                try:
+                    part = v.envelope(v.read(batch_option, chunk), chunk)
+                except ProviderError as exc:
+                    if exc.category in ('NOT_CONNECTED', 'API_UNAVAILABLE'):
+                        raise
+                    logger.warning('BigQMT batch option prefetch failed for chunk', exc_info=True)
+                    continue
+                except Exception:
+                    logger.warning('BigQMT batch option prefetch failed for chunk', exc_info=True)
+                    continue
+                prefetched.update(part)
+
         def one(code):
-            row = v.read(self.reader.get_instrument_detail, code)
+            if code in prefetched:
+                option = prefetched[code]
+                option_failed = isinstance(option, Mapping) and bool(option.get('_read_error'))
+                row = option.get('_instrument') if isinstance(option, Mapping) and '_instrument' in option else None
+                if row is None:
+                    row = v.read(self.reader.get_instrument_detail, code)
+            else:
+                row = v.read(self.reader.get_instrument_detail, code)
+                option = None
+                option_failed = False
             if row is None or row == {}:
                 return None
             v.identity(code, row)
+            if option_failed:
+                raise ProviderError('SOURCE_ERROR', '', 'option detail read failed')
             delivery = None
             # The deployed general instrument view omits option extension fields.
             # Ask the native option view; do not infer option identity from names.
-            option = v.read(self.reader.get_option_detail, code)
+            if code not in prefetched:
+                option = v.read(self.reader.get_option_detail, code)
             if option is not None and option != {}:
                 v.identity(code, option)
                 if not option.get('OptUndlCode') or not option.get('OptUndlMarket'):

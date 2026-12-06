@@ -1,32 +1,50 @@
-import sys
-import time
+"""Start a real listener while the bridge is offline, then recover on the same RPC."""
 import threading
-from tests.fixtures import mock_xtquant
+import time
 
-def test_cold_rpc_start_and_recovery_without_existing_server(mock_xtquant, monkeypatch):
-    """Start a real listener during maintenance, then recover on the same RPC."""
-    from qmt_rpyc import QmtClient
-    from qmt_rpyc.server.main import start_server
-    from qmt_rpyc.adapters.xtquant_2_0_6_1.connection import ConnectionManager
-    from tests.test_main import _config
-    import qmt_rpyc.server.service as service_module
+from qmt_rpyc import QmtClient
+from qmt_rpyc.adapters.bigqmt.bridge_queue import BridgeQueue
+from qmt_rpyc.adapters.bigqmt.bridge_runtime import StrategyRuntime
+from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
+from qmt_rpyc.adapters.bigqmt.transport import PipeTransport
+from qmt_rpyc.server.main import start_server
+from tests.fixtures import SyntheticQmtContext, make_trading_api
+from tests.test_main import _config
+
+
+def test_cold_rpc_start_and_recovery_without_existing_server(monkeypatch):
     import rpyc.utils.server
 
-    sdk = sys.modules["xtquant.xttrader"]
+    context = SyntheticQmtContext()
+    api, _ = make_trading_api("ACC1")
+    runtime = StrategyRuntime(context, api)
+    bridge = BridgeQueue(runtime)
+    pump_lock = threading.Lock()
+
     ready = threading.Event()
     maintenance = threading.Event()
     maintenance.set()
     failed_once = threading.Event()
     listeners = []
     errors = []
-    original_connect = sdk.XtQuantTrader.connect
     real_server = rpyc.utils.server.ThreadedServer
 
-    def connect(trader):
+    def exchange(name, raw, deadline):
         if maintenance.is_set():
             failed_once.set()
-            return -1
-        return original_connect(trader)
+            raise OSError(2, "bridge pipe offline")
+        with pump_lock:
+            runtime.owner_thread = threading.get_ident()
+            ticket = bridge.submit(raw)
+            bridge.pump()
+            return ticket.poll()
+
+    original_init = ConnectionManager.__init__
+
+    def patched_init(self, **kwargs):
+        kwargs["transport"] = PipeTransport(exchange_fn=exchange)
+        kwargs["heartbeat_interval"] = 0.02
+        original_init(self, **kwargs)
 
     class CapturedServer(real_server):
         def _listen(self):
@@ -41,15 +59,14 @@ def test_cold_rpc_start_and_recovery_without_existing_server(mock_xtquant, monke
             errors.append(e)
             ready.set()
 
-    monkeypatch.setattr(sdk.XtQuantTrader, "connect", connect)
-    monkeypatch.setattr(ConnectionManager, "RECONNECT_BACKOFF", [0.01])
+    monkeypatch.setattr(ConnectionManager, "__init__", patched_init)
     monkeypatch.setattr(rpyc.utils.server, "ThreadedServer", CapturedServer)
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     try:
         assert ready.wait(3)
         assert not errors
-        assert failed_once.wait(1)
+        assert failed_once.wait(2)
         with QmtClient.connect(
                 "127.0.0.1", listeners[0].port,
                 auth_key=_config()["auth_key"], timeout=2) as client:
@@ -58,7 +75,7 @@ def test_cold_rpc_start_and_recovery_without_existing_server(mock_xtquant, monke
             maintenance.clear()
             deadline = time.monotonic() + 3
             while not client.health().connected and time.monotonic() < deadline:
-                time.sleep(0.01)
+                time.sleep(0.02)
             assert client.health().connected is True
             assert client.health().consecutive_failures == 0
             assert len(listeners) == 1

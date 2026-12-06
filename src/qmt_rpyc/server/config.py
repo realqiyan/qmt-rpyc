@@ -31,9 +31,6 @@ def env_defaults():
         "QMT_RPYC_CACHE_POLICIES": "{}",
         "QMT_RPYC_DEBUG": "0",
         "QMT_RPYC_ALLOW_INSECURE": "0",
-        "QMT_PATH": "",
-        "QMT_XTQUANT_PATH": "",
-        "QMT_SESSION_ID": "1",
         "QMT_ACCOUNT_ID": "",
         "QMT_RPYC_TLS_KEY": "",
         "QMT_RPYC_TLS_CERT": "",
@@ -125,6 +122,8 @@ def load_config(config_path=None):
     load_dotenv(str(path), override=False)
     values = env_defaults()
     values.update(os.environ)
+    # Legacy keys (QMT_PATH, QMT_SESSION_ID, QMT_XTQUANT_PATH) in older
+    # config.env files are accepted silently for smooth upgrades.
     return {
         "host": values["QMT_RPYC_HOST"],
         "port": _integer(values, "QMT_RPYC_PORT", 1, 65535),
@@ -137,9 +136,6 @@ def load_config(config_path=None):
         "adapter": values["QMT_RPYC_ADAPTER"],
         "bigqmt_pipe": values["QMT_RPYC_BIGQMT_PIPE"],
         "bigqmt_timeout": _integer(values, "QMT_RPYC_BIGQMT_TIMEOUT", 1, 120),
-        "qmt_path": values["QMT_PATH"],
-        "xtquant_path": values["QMT_XTQUANT_PATH"],
-        "qmt_session_id": _integer(values, "QMT_SESSION_ID", 0),
         "qmt_account_id": values["QMT_ACCOUNT_ID"],
         "tls_keyfile": os.environ.get("QMT_RPYC_TLS_KEY"),
         "tls_certfile": os.environ.get("QMT_RPYC_TLS_CERT"),
@@ -157,7 +153,7 @@ def validate_config(cfg):
     from qmt_rpyc.storage.policy import StorageConfig
     StorageConfig.from_config(cfg, default_server_dir())
     adapter = select_adapter(cfg.get("adapter", DEFAULT_ADAPTER))
-    if not adapter.requires_native_sdk:
+    if adapter.name == "bigqmt":
         from qmt_rpyc.adapters.bigqmt.winpipe import pipe_path
         pipe_path(cfg.get("bigqmt_pipe", "qmt_rpyc_bridge_v1"))
     auth_key = cfg.get("auth_key")

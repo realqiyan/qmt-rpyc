@@ -128,7 +128,10 @@ _retained = getattr(ctypes, '_qmt_rpyc_bridge_retained', None)
 if _retained is None:
     _retained = []
     ctypes._qmt_rpyc_bridge_retained = _retained
-_retained_lock = threading.Lock()
+_retained_lock = getattr(ctypes, '_qmt_rpyc_bridge_retained_lock', None)
+if _retained_lock is None:
+    _retained_lock = threading.Lock()
+    ctypes._qmt_rpyc_bridge_retained_lock = _retained_lock
 
 
 class HandleOwner:
@@ -295,7 +298,7 @@ class PipeServer:
             while len(self.channels) < MAX_CONNECTIONS:
                 try:
                     self.channels.append(PipeChannel(self.dll, self.name, self.bridge,
-                                                     first=not self.channels))
+                                                     first=False))
                 except Exception:
                     # A transient creation failure must not stop the strategy
                     # callback; the next tick retries.

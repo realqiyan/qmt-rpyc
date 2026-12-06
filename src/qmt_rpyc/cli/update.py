@@ -164,8 +164,51 @@ def perform(args, server=False, config=None, locked=False):
                     compatibility='Check matching client/server and BigQMT strategy versions before starting.')
 
 
+def _windows_parent_map(kernel):
+    """Return {pid: ppid} snapshot via CreateToolhelp32Snapshot."""
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD),
+            ('cntUsage', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.c_size_t),
+            ('th32ModuleID', wintypes.DWORD),
+            ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD),
+            ('pcPriClassBase', wintypes.LONG),
+            ('dwFlags', wintypes.DWORD),
+            ('szExeFile', wintypes.WCHAR * 260),
+        ]
+
+    kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel.Process32FirstW.restype = wintypes.BOOL
+    kernel.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel.Process32NextW.restype = wintypes.BOOL
+
+    parents = {}
+    snapshot = kernel.CreateToolhelp32Snapshot(0x00000002, 0)
+    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+        return parents
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel.Process32FirstW(snapshot, ctypes.byref(entry)):
+            while True:
+                parents[entry.th32ProcessID] = entry.th32ParentProcessID
+                if not kernel.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel.CloseHandle(snapshot)
+    return parents
+
+
 def _windows_parent_wait():
-    """Wait for both Python and its console-script launcher to release files."""
+    """Wait for Python, any venv redirector, and the console-script launcher."""
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -174,17 +217,37 @@ def _windows_parent_wait():
     kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
                                                 wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    pids = [os.getpid()]
-    handle = kernel.OpenProcess(0x1000, False, os.getppid())
-    if handle:
+
+    def image_name(pid):
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
         try:
             length = wintypes.DWORD(32768)
             path = ctypes.create_unicode_buffer(length.value)
             if kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(length)):
-                if Path(path.value).name.lower() in ('qmt-rpyc-client.exe', 'qmt-rpyc-server.exe'):
-                    pids.append(os.getppid())
+                return Path(path.value).name.lower()
+            return None
         finally:
             kernel.CloseHandle(handle)
+
+    pids = [os.getpid()]
+    parent_map = _windows_parent_map(kernel)
+    current = os.getppid()
+    seen = {os.getpid()}
+    for _ in range(3):
+        if not current or current in seen:
+            break
+        seen.add(current)
+        name = image_name(current)
+        if name in ('qmt-rpyc-client.exe', 'qmt-rpyc-server.exe'):
+            pids.append(current)
+            break
+        if name in ('python.exe', 'pythonw.exe'):
+            pids.append(current)
+            current = parent_map.get(current, 0)
+            continue
+        break
     return pids
 
 

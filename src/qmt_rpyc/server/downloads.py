@@ -94,10 +94,9 @@ class DownloadTaskManager:
         return task_id
 
     def fail_pending(self, reason):
-        """Terminate queued work; preserve calls already executing in the SDK.
+        """Terminate queued work; preserve calls already executing in the bridge.
 
-        Call only on loss of the connection these downloads depend on. Trader
-        connectivity alone is not evidence of an xtdata disconnection.
+        Call only on loss of the connection these downloads depend on.
         """
         futures = []
         with self._lock:

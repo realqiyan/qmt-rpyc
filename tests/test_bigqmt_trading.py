@@ -187,3 +187,67 @@ def test_local_signal_without_broker_record_stays_unknown():
     with pytest.raises(ProviderError) as e:
         p.submit_order(request())
     assert e.value.outcome == 'unknown' and len(calls) == 1
+
+
+def test_missing_passorder_or_cancel_reports_api_unavailable_not_executed():
+    from qmt_rpyc.adapters.bigqmt.factory import create_providers
+    from qmt_rpyc.contracts.errors import OutcomeUnknownError, QmtError
+    from qmt_rpyc.server.dispatch import Dispatcher
+    from qmt_rpyc.transport.messages import invoke
+
+    p, rows, calls, api, runtime = setup_bridge()
+    del api['passorder']
+    with pytest.raises(ProviderError) as e:
+        p.submit_order(request())
+    assert e.value.category == 'API_UNAVAILABLE'
+    assert e.value.phase == 'pre_execution'
+    assert e.value.outcome == 'not_executed'
+
+    # Also verify end-to-end client invoke maps it to QmtError, not OutcomeUnknownError.
+    providers = create_providers(SimpleNamespace(transport=p.transport))
+    dispatcher = Dispatcher(providers, SimpleNamespace(get_health_status=lambda: {}))
+    conn = SimpleNamespace(root=SimpleNamespace(call=dispatcher.call))
+    with pytest.raises(QmtError) as client_exc:
+        invoke(conn, 'trading.submit_order', request())
+    assert not isinstance(client_exc.value, OutcomeUnknownError)
+    assert client_exc.value.error_type == 'API_UNAVAILABLE'
+    assert client_exc.value.phase == 'pre_execution'
+    assert client_exc.value.outcome == 'not_executed'
+
+    p2, rows2, calls2, api2, runtime2 = setup_bridge()
+    rows2.append(order(m_strOrderRef='0000123', m_strOrderSysID='SYS1', m_strRemark='m1'))
+    del api2['cancel']
+    with pytest.raises(ProviderError) as e2:
+        p2.cancel_order(CancelRequest(ACCOUNT, ByOrderId('0000123')))
+    assert e2.value.category == 'API_UNAVAILABLE'
+    assert e2.value.phase == 'pre_execution'
+    assert e2.value.outcome == 'not_executed'
+    providers2 = create_providers(SimpleNamespace(transport=p2.transport))
+    dispatcher2 = Dispatcher(providers2, SimpleNamespace(get_health_status=lambda: {}))
+    conn2 = SimpleNamespace(root=SimpleNamespace(call=dispatcher2.call))
+    with pytest.raises(QmtError) as client_exc2:
+        invoke(conn2, 'trading.cancel_order', CancelRequest(ACCOUNT, ByOrderId('0000123')))
+    assert not isinstance(client_exc2.value, OutcomeUnknownError)
+    assert client_exc2.value.error_type == 'API_UNAVAILABLE'
+    assert client_exc2.value.phase == 'pre_execution'
+    assert client_exc2.value.outcome == 'not_executed'
+
+
+def test_second_empty_order_ref_rejection_same_day_returns_rejected():
+    from qmt_rpyc.contracts.trading import Rejected
+
+    p, rows, calls, api, runtime = setup_bridge('rejected')
+    # Prior rejected order on the same day also has an empty m_strOrderRef.
+    rows.append(order(m_strOrderRef='', m_strOrderSysID='', m_nOrderStatus=57,
+                      m_strErrorMsg='earlier reject', m_strRemark='earlier-marker'))
+    original = api['passorder']
+
+    def reject_empty_ref(*args):
+        result = original(*args)
+        rows[-1]['m_strOrderRef'] = ''
+        rows[-1]['m_strOrderSysID'] = ''
+        return result
+
+    api['passorder'] = reject_empty_ref
+    outcome = p.submit_order(OrderRequest(ACCOUNT, '510300.SH', 'BUY', 100, 'LIMIT', .1, 'second-reject'))
+    assert isinstance(outcome, Rejected)

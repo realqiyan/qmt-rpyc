@@ -26,7 +26,7 @@ class ItemError:
 
 @dataclass(frozen=True)
 class OperationError:
-    error_type: Literal["INVALID_ARGUMENTS", "CONTRACT_MISMATCH", "API_UNAVAILABLE", "NOT_CONNECTED", "SOURCE_ERROR", "INVALID_RESULT", "TRANSPORT_ERROR", "TASK_NOT_FOUND", "INTERNAL_ERROR"]
+    error_type: Literal["INVALID_ARGUMENTS", "CONTRACT_MISMATCH", "API_UNAVAILABLE", "NOT_CONNECTED", "SERVER_DRAINING", "SOURCE_ERROR", "INVALID_RESULT", "TRANSPORT_ERROR", "TASK_NOT_FOUND", "INTERNAL_ERROR"]
     message: str
     operation: str
     contract_version: int

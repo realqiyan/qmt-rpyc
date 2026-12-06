@@ -1,4 +1,3 @@
-from tests.fixtures import mock_xtquant
 import ssl
 import threading
 
@@ -13,8 +12,9 @@ def _config(**overrides):
         "port": 18812,
         "auth_key": "secret-key-123456",
         "allow_insecure": False,
-        "qmt_path": "test",
-        "qmt_session_id": 1,
+        "adapter": "bigqmt",
+        "bigqmt_pipe": "qmt_rpyc_bridge_v1",
+        "bigqmt_timeout": 30,
         "qmt_account_id": "",
         "heartbeat_interval": 30,
         "heartbeat_timeout": 5,
@@ -46,19 +46,15 @@ def test_config_requires_complete_tls_pair():
 
 
 @pytest.mark.parametrize('debug_enabled', [False, True])
-def test_bigqmt_starts_without_loading_sdk_and_serves_offline_health(monkeypatch, debug_enabled):
+def test_bigqmt_starts_and_serves_offline_health(monkeypatch, debug_enabled):
     from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
     from qmt_rpyc.server.service import XtquantService
-    import qmt_rpyc.server.sdk_loader as loader
     import rpyc.utils.server
     from qmt_rpyc.transport.codec import loads, dumps
     from qmt_rpyc.contracts.operations import CONTRACT_HASH
 
-    def forbidden(*args, **kwargs):
-        pytest.fail('BigQMT must not load or locate xtquant')
-    monkeypatch.setattr(loader, 'load_sdk', forbidden)
-    monkeypatch.setattr(loader, 'configured_sdk_path', forbidden)
     monkeypatch.setattr(ConnectionManager, 'start', lambda self: None)
+
     class Server:
         def __init__(self, *args, **kwargs): pass
         def close(self): pass
@@ -66,19 +62,19 @@ def test_bigqmt_starts_without_loading_sdk_and_serves_offline_health(monkeypatch
             service = XtquantService()
             negotiated = loads(service.exposed_negotiate(CONTRACT_HASH))
             assert negotiated['capabilities']['operations']['trading.submit_order']['available']
-            response = loads(service.exposed_call(dumps(dict(contract_version=9,
+            response = loads(service.exposed_call(dumps(dict(contract_version=10,
                 request_id='test', operation='system.get_health', payload={}))))
             assert not response['data']['connected']
             diagnostic = loads(service.exposed_debug(dumps(dict(action='call', target='bridge.cache_info'))))
             assert (diagnostic['status'] == 'ok') == debug_enabled
+
     monkeypatch.setattr(rpyc.utils.server, 'ThreadedServer', Server)
-    assert start_server(_config(adapter='bigqmt', xtquant_path='unused', auth_key=None,
+    assert start_server(_config(adapter='bigqmt', auth_key=None,
                                allow_insecure=True, debug=debug_enabled)) == 0
 
 
-def test_server_serves_health_and_discovery_during_blocked_qmt_init(mock_xtquant, monkeypatch):
-    import qmt_rpyc.adapters.xtquant_2_0_6_1.factory as adapters
-    from qmt_rpyc.adapters.xtquant_2_0_6_1.connection import ConnectionManager
+def test_server_serves_health_and_discovery_during_blocked_bridge_probe(monkeypatch):
+    from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
     from qmt_rpyc.server.service import XtquantService
     import rpyc.utils.server
 
@@ -86,9 +82,10 @@ def test_server_serves_health_and_discovery_during_blocked_qmt_init(mock_xtquant
     release = threading.Event()
     calls = []
 
-    def blocked_init(self):
+    def blocked_probe(self):
         entered.set()
         assert release.wait(2)
+        return False
 
     class FakeServer:
         def __init__(self, *args, **kwargs):
@@ -101,11 +98,9 @@ def test_server_serves_health_and_discovery_during_blocked_qmt_init(mock_xtquant
                 service = XtquantService()
                 from qmt_rpyc.transport.codec import loads, dumps
                 from qmt_rpyc.contracts.operations import CONTRACT_HASH
-                from qmt_rpyc.contracts.common import EmptyRequest
                 negotiated = loads(service.exposed_negotiate(CONTRACT_HASH))
-                health = loads(service.exposed_call(dumps(dict(contract_version=9, request_id="test", operation="system.get_health", payload={}))))["data"]
+                health = loads(service.exposed_call(dumps(dict(contract_version=10, request_id="test", operation="system.get_health", payload={}))))["data"]
                 assert health["connected"] is False
-                assert health["connection_state"] == "connecting"
                 assert "market.get_ticks" in negotiated["capabilities"]["operations"]
                 calls.append("rpc available")
             finally:
@@ -114,8 +109,7 @@ def test_server_serves_health_and_discovery_during_blocked_qmt_init(mock_xtquant
         def close(self):
             release.set()
 
-    monkeypatch.setattr(ConnectionManager, "_init_trader", blocked_init)
-    from types import SimpleNamespace
+    monkeypatch.setattr(ConnectionManager, "probe", blocked_probe)
     monkeypatch.setattr(rpyc.utils.server, "ThreadedServer", FakeServer)
     try:
         assert start_server(_config(auth_key=None, allow_insecure=True)) == 0
@@ -124,36 +118,37 @@ def test_server_serves_health_and_discovery_during_blocked_qmt_init(mock_xtquant
         release.set()
 
 
-def test_missing_sdk_fails_before_listener_or_background_attempt(monkeypatch):
-    import qmt_rpyc.adapters.xtquant_2_0_6_1.factory as adapters
-    from qmt_rpyc.adapters.xtquant_2_0_6_1.connection import ConnectionManager
+def test_provider_setup_error_fails_before_listener_or_background_attempt(monkeypatch):
+    import qmt_rpyc.adapters.bigqmt.factory as adapters
+    from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
     import rpyc.utils.server
 
-    def missing_sdk(*args):
-        raise ImportError("missing SDK")
+    def broken_factory(*args):
+        raise RuntimeError("broken adapter")
 
     def unexpected(*args, **kwargs):
-        pytest.fail("listener/connection must not start with a broken SDK")
+        pytest.fail("listener/connection must not start when provider setup fails")
 
-    monkeypatch.setattr(adapters, "create_providers", missing_sdk)
+    monkeypatch.setattr(adapters, "create_providers", broken_factory)
     monkeypatch.setattr(ConnectionManager, "start", unexpected)
     monkeypatch.setattr(rpyc.utils.server, "ThreadedServer", unexpected)
-    with pytest.raises(ImportError, match="missing SDK"):
+    with pytest.raises(RuntimeError, match="broken adapter"):
         start_server(_config())
 
 
-def test_tls_uses_server_context_and_cleanup_order(mock_xtquant, monkeypatch):
-    import socket
-    import qmt_rpyc.adapters.xtquant_2_0_6_1.factory as adapters
-    import qmt_rpyc.adapters.xtquant_2_0_6_1.connection as connection
+def test_tls_wraps_per_connection_in_authenticator_and_cleanup_order(monkeypatch):
+    import qmt_rpyc.adapters.bigqmt.connection as connection
     import qmt_rpyc.server.downloads as download_manager
     import rpyc.utils.server
+    from rpyc.utils.authenticators import AuthenticationError
 
     calls = []
 
     class FakeConnectionManager:
         def __init__(self, **kwargs):
+            from types import SimpleNamespace
             self.is_connected = False
+            self.transport = SimpleNamespace()
 
         def start(self):
             calls.append("cm.start")
@@ -174,33 +169,42 @@ def test_tls_uses_server_context_and_cleanup_order(mock_xtquant, monkeypatch):
         def shutdown(self):
             calls.append("dm.shutdown")
 
-    class FakeSocket:
-        def setsockopt(self, *args):
-            pass
+    class FakeClientSocket:
+        def __init__(self):
+            self.timeout = None
+            self.closed = False
 
-        def bind(self, address):
-            calls.append(("bind", address))
+        def gettimeout(self):
+            return self.timeout
 
-        def listen(self, backlog):
-            calls.append(("listen", backlog))
+        def settimeout(self, value):
+            self.timeout = value
+            calls.append(("settimeout", value))
 
         def close(self):
-            calls.append("socket.close")
+            self.closed = True
 
     class FakeContext:
         def __init__(self, protocol):
             calls.append(("context", protocol))
+            self.fail_next = False
 
         def load_cert_chain(self, certfile, keyfile):
             calls.append(("certs", certfile, keyfile))
 
-        def wrap_socket(self, listener, server_side):
+        def wrap_socket(self, sock, server_side):
             calls.append(("wrap", server_side))
-            return listener
+            if self.fail_next:
+                raise ssl.SSLError("bad handshake")
+            return sock
+
+    captured = {}
 
     class FakeServer:
         def __init__(self, *args, **kwargs):
-            assert isinstance(kwargs["listener"], FakeSocket)
+            # Listener socket must remain plain TCP; TLS runs per accepted connection in authenticator.
+            assert "listener" not in kwargs
+            captured["authenticator"] = kwargs["authenticator"]
 
         def start(self):
             calls.append("server.start")
@@ -208,24 +212,32 @@ def test_tls_uses_server_context_and_cleanup_order(mock_xtquant, monkeypatch):
         def close(self):
             calls.append("server.close")
 
-    monkeypatch.setattr(
-        connection, "ConnectionManager", FakeConnectionManager)
-    monkeypatch.setattr(
-        download_manager, "DownloadTaskManager", FakeDownloadManager)
-    from types import SimpleNamespace
-    providers = adapters.create_providers()
-    monkeypatch.setattr(adapters, "create_providers", lambda *args: providers)
+    monkeypatch.setattr(connection, "ConnectionManager", FakeConnectionManager)
+    monkeypatch.setattr(download_manager, "DownloadTaskManager", FakeDownloadManager)
     monkeypatch.setattr(rpyc.utils.server, "ThreadedServer", FakeServer)
-    monkeypatch.setattr(socket, "socket", lambda *args: FakeSocket())
-    monkeypatch.setattr(ssl, "SSLContext", FakeContext)
+    ctx_holder = []
+
+    def make_ctx(protocol):
+        ctx = FakeContext(protocol)
+        ctx_holder.append(ctx)
+        return ctx
+
+    monkeypatch.setattr(ssl, "SSLContext", make_ctx)
 
     start_server(
-        _config(),
+        _config(auth_key=None, allow_insecure=True),
         tls={"keyfile": "server.key", "certfile": "server.crt"},
     )
 
     assert ("context", ssl.PROTOCOL_TLS_SERVER) in calls
     assert ("certs", "server.crt", "server.key") in calls
+    # Per-connection handshake works and isolates SSLError into AuthenticationError.
+    sock = FakeClientSocket()
+    wrapped, creds = captured["authenticator"](sock)
+    assert wrapped is sock and creds == {"tls": True}
     assert ("wrap", True) in calls
+    ctx_holder[0].fail_next = True
+    with pytest.raises(AuthenticationError, match="TLS handshake failed"):
+        captured["authenticator"](FakeClientSocket())
     assert calls.index("server.close") < calls.index("dm.shutdown")
     assert calls.index("dm.shutdown") < calls.index("cm.stop")

@@ -1,12 +1,25 @@
 from types import SimpleNamespace
 
-import pandas as pd
 import pytest
 
 from qmt_rpyc.adapters.bigqmt.bridge_runtime import StrategyRuntime
 from qmt_rpyc.adapters.bigqmt.cache import DiscoveryCache
 from qmt_rpyc.adapters.bigqmt.debug import DebugGateway
 from qmt_rpyc.client.debug import DebugClient, DebugError
+
+
+class _FakeDataFrame:
+    def __init__(self, columns_map, index):
+        self.columns = list(columns_map.keys())
+        self.index = list(index)
+        self._rows = list(zip(*columns_map.values())) if columns_map else []
+
+    def itertuples(self, index=False, name=None):
+        return iter(self._rows)
+
+
+_FakeDataFrame.__name__ = 'DataFrame'
+_FakeDataFrame.__module__ = 'pandas.core.frame'
 
 
 def client(context=None, global_api=None):
@@ -23,7 +36,7 @@ def test_native_debug_keeps_arguments_and_dataframe_shape_without_contract_proje
     calls = []
     def get_market_data_ex(fields=None, stock_code=None):
         calls.append((fields, stock_code))
-        return pd.DataFrame({'new_field': [1.0, float('nan')]}, index=['same', 'same'])
+        return _FakeDataFrame({'new_field': [1.0, float('nan')]}, index=['same', 'same'])
     debug, _ = client(SimpleNamespace(get_market_data_ex=get_market_data_ex))
     value = debug.call('context.get_market_data_ex', kwargs={'stock_code': ['000001.SZ']})
     assert calls == [(None, ['000001.SZ'])]

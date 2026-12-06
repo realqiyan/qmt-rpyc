@@ -63,8 +63,10 @@ class StorageConfig:
         policies = {name: Freshness('forever') for name in HISTORICAL}
         policies.update({name: Freshness('day') for name in DAILY})
         policies.update({name: Freshness.parse(value) for name, value in overrides.items()})
-        adapter = config.get('adapter', 'xtquant_2.0.6.1')
+        from qmt_rpyc.adapters.registry import DEFAULT_ADAPTER
+        adapter = config.get('adapter', DEFAULT_ADAPTER)
         # Never include credentials or account identity in the database namespace.
+        # Keep fixed positional slots (including legacy qmt_path/xtquant_path) to preserve existing BigQMT caches.
         identity = [adapter, CONTRACT_VERSION, config.get('cache_source', ''), config.get('qmt_path', ''),
                     config.get('xtquant_path', ''), config.get('bigqmt_pipe', '')]
         scope = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()

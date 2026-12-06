@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-import pandas as pd
 import pytest
 
 from qmt_rpyc.adapters.bigqmt.bridge_runtime import StrategyRuntime
@@ -15,9 +14,26 @@ from tests.test_bigqmt_reads import tick
 SAMPLE = json.loads((Path(__file__).parent / 'fixtures/bigqmt/option_ticks.json').read_text())
 
 
+class _FakeDataFrame:
+    def __init__(self, data=(), columns=(), index=()):
+        self.columns = list(columns)
+        self.index = list(index)
+        self._rows = [tuple(row) for row in data]
+
+    def itertuples(self, index=False, name=None):
+        return iter(self._rows)
+
+    def row_dict(self, position=0):
+        return dict(zip(self.columns, self._rows[position]))
+
+
+_FakeDataFrame.__name__ = 'DataFrame'
+_FakeDataFrame.__module__ = 'pandas.core.frame'
+
+
 def table(code):
     value = SAMPLE['frames'][code]
-    return pd.DataFrame(value['data'], columns=value['columns'], index=value['index'])
+    return _FakeDataFrame(value['data'], columns=value['columns'], index=value['index'])
 
 
 def test_deployed_missing_option_quotes_recover_without_losing_book_or_timestamp():
@@ -37,7 +53,7 @@ def test_deployed_missing_option_quotes_recover_without_losing_book_or_timestamp
                           dividend_type='none', fill_data=False, subscribe=True)]
     assert result['510300.SH'].last_price == stock['lastPrice']
     for code in codes[1:]:
-        expected = table(code).iloc[0]
+        expected = table(code).row_dict(0)
         value = result[code]
         assert value.last_price == expected['lastPrice']
         assert value.previous_settlement_price == expected['lastSettlementPrice']
@@ -57,7 +73,7 @@ def test_answered_options_and_missing_stocks_do_not_trigger_fallback():
 def test_unrecoverable_option_preserves_good_stock_and_explicit_failure(failure):
     def fallback(**kwargs):
         if failure == 'exception': raise RuntimeError('native failure')
-        return {'10012327.SHO': pd.DataFrame() if failure == 'empty' else {'bad':'shape'}}
+        return {'10012327.SHO': _FakeDataFrame() if failure == 'empty' else {'bad':'shape'}}
     runtime = StrategyRuntime(SimpleNamespace(get_full_tick=lambda codes: {'510300.SH':tick()},
                                                get_market_data_ex=fallback), {})
     provider = MarketAdapter(SimpleNamespace(get_full_ticks=lambda codes: runtime.dispatch('ticks', {'selectors':list(codes)})))

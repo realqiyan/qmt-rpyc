@@ -10,8 +10,9 @@ from qmt_rpyc.server.draining import RequestGate
 
 
 class Runtime:
-    def __init__(self):
+    def __init__(self, foreground=False):
         self.launch_id = os.environ.pop('QMT_RPYC_LAUNCH_ID', None)
+        self.foreground = foreground
         self.gate = RequestGate()
         self.server = None
         self.downloads = None
@@ -51,9 +52,11 @@ def run(config, verbose=False, foreground=False):
     with ExitStack() as stack:
         with processes.command_lock() if foreground else nullcontext():
             stack.enter_context(processes.instance_lock())
-            runtime = Runtime()
+            runtime = Runtime(foreground=foreground)
+            # Never persist secrets such as QMT_RPYC_AUTH_KEY to process.json.
             overrides = {key: value for key, value in os.environ.items()
-                         if key.startswith(('QMT_', 'QMT_RPYC_'))}
+                         if key.startswith(('QMT_', 'QMT_RPYC_'))
+                         and key != 'QMT_RPYC_AUTH_KEY'}
             control = processes.ControlServer(runtime.handle, dict(
                 config=str(config), verbose=verbose, overrides=overrides))
         try:

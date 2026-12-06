@@ -1203,3 +1203,45 @@ def test_detail_cache_preserves_grouped_source_reads_and_only_fetches_misses(set
     result=data.details(CachedCodesRequest(('C','B','A')))
     assert source.calls[0][1].codes==('C',)
     assert tuple(item.code for item in result.items)==('C','B','A')
+
+
+def test_bounded_dividend_query_does_not_poison_adjustment_state_or_history(setup):
+    source,repo,data,now=setup
+    today=NOW.astimezone(SHANGHAI).date()
+    ev_old=DividendEvent(date(2024,6,15),midnight(date(2024,6,15)),.9,1.,0.,0.,0.,0.,0.)
+    ev_recent=DividendEvent(START+timedelta(days=2),midnight(START+timedelta(days=2)),.9,1.,0.,0.,0.,0.,0.)
+    source.events=(ev_old,ev_recent)
+    real=PersistentData(source.providers(),repo,data.policies,clock=lambda:now[0],
+                        evidence=BigQmtCoverage(source,clock=lambda:now[0]),adjustment=AdjustmentPolicy())
+    # Cache unadjusted daily bars so adjusted daily_bars derives locally from cached events.
+    real.daily_bars(DailyBarsQuery(('600000.SH',),START,END,adjustment='none',fill_data=False)).require_all()
+    # Bounded queries with end >= today (including start >= today) must not set cache_state='adjustment'.
+    assert real.dividends(DividendQuery('600000.SH',start=date(2025,1,1)))==(ev_recent,)
+    assert real.dividends(DividendQuery('600000.SH',start=today))==()
+    # Unbounded query on the same day must still fetch and return the 2024 event.
+    assert real.dividends(DividendQuery('600000.SH'))==(ev_old,ev_recent)
+    # Adjusted daily bars must also derive using the full event history (including 2024).
+    source.fail=True
+    adjusted=real.daily_bars(DailyBarsQuery(('600000.SH',),START,END,adjustment='back',fill_data=False)).require_all()['600000.SH']
+    assert adjusted.rows[0].close!=10. and adjusted.rows[0].close!=adjusted.rows[-1].close
+
+
+def test_legacy_dividend_coverage_tail_is_cleared_on_reusable_write(setup):
+    source,repo,data,now=setup
+    today=NOW.astimezone(SHANGHAI).date()
+    p=Partition('dividend_events','600000.SH')
+    # Simulate a legacy v0.9.2 cache row covering [date.min, date.max].
+    repo.write((Write(p,(),date.min,date.max,True,NOW,'adjustment'),))
+    ev=DividendEvent(START,midnight(START),1.,0.,0.,0.,0.,0.,1.)
+    repo.write((Write(p,(ev,),date.min,date.max,True,NOW,'adjustment',coverage_end=today-timedelta(days=1)),))
+    # Coverage must end at yesterday; no [today, date.max] tail should remain.
+    stored=repo.read(p,date.min,date.max,Freshness('forever'),NOW)
+    assert stored.coverage==((date.min,today-timedelta(days=1)),)
+
+
+def test_trading_dates_rejects_future_start_with_unset_end(setup):
+    source,_,data,_=setup
+    today=NOW.astimezone(SHANGHAI).date()
+    with pytest.raises(ProviderError) as exc:
+        data.trading_dates(TradingDatesRequest('SH',start=today+timedelta(days=1),end=None))
+    assert exc.value.category=='INVALID_ARGUMENTS'

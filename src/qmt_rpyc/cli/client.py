@@ -324,8 +324,8 @@ def build_parser():
     debug_sub = debug.add_subparsers(dest='debug_command', required=True)
     describe = debug_sub.add_parser('describe', help='inspect deployed signatures or constants')
     describe.add_argument('target', nargs='?', help='omit to inspect all SDK surfaces')
-    raw = debug_sub.add_parser('call', help='forward an SDK call once, without contract projection')
-    raw.add_argument('target', help='xtdata.NAME or trader.NAME')
+    raw = debug_sub.add_parser('call', help='forward a bridge debug call once, without contract projection')
+    raw.add_argument('target', help='BigQMT debug target (e.g. context.NAME or bridge.NAME)')
     raw.add_argument('--args', default='[]', help='JSON positional arguments')
     raw.add_argument('--kwargs', default='{}', help='JSON keyword arguments')
     raw.add_argument('--confirm-trading', action='store_true')
@@ -338,7 +338,7 @@ def main(argv=None):
         args = build_parser().parse_args(argv)
         return args.func(args) or 0
     except KeyboardInterrupt:
-        return emit_interrupted()
+        return emit_interrupted(_emit)
     except (QmtError, ProtocolError) as exc:
         value = dict(status='error', message=str(exc))
         if isinstance(exc, QmtError):

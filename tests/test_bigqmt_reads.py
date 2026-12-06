@@ -139,3 +139,48 @@ def test_trading_reference_preserves_false_zero_and_other_missing_fields_fail():
     provider.reader.get_instrument_detail = lambda code: dict(native(code), PriceTick=None)
     result = provider.get_trading_reference(CodesRequest(('000001.SZ',)))
     assert result.items[0].error.error_type == 'MISSING_RESULT'
+
+
+def test_get_details_isolates_batch_option_chunk_failure_and_preserves_not_found():
+    codes = tuple(f'{600000 + i:06d}.SH' for i in range(18))
+    missing_code = codes[1]
+    opt_err_code = codes[2]
+    chunk2_fail_code = codes[16]
+
+    def get_instrument_detail(code):
+        if code == missing_code:
+            return None
+        return instrument(code)
+
+    def get_option_details(chunk):
+        if chunk2_fail_code in chunk:
+            raise RuntimeError('chunk timeout')
+        result = {}
+        for code in chunk:
+            if code in (missing_code, opt_err_code):
+                result[code] = {'_read_error': True}
+            else:
+                result[code] = {}
+        return result
+
+    def get_option_detail(code):
+        if code == chunk2_fail_code:
+            raise RuntimeError('single option read failed')
+        return {}
+
+    reader = SimpleNamespace(
+        get_instrument_detail=get_instrument_detail,
+        get_option_details=get_option_details,
+        get_option_detail=get_option_detail,
+    )
+    batch = InstrumentsAdapter(reader).get_details(CodesRequest(codes))
+    by_code = {item.code: item for item in batch.items}
+    assert by_code[codes[0]].status == 'ok'
+    assert by_code[missing_code].status == 'error'
+    assert by_code[missing_code].error.error_type == 'NOT_FOUND'
+    assert by_code[opt_err_code].status == 'error'
+    assert by_code[opt_err_code].error.error_type == 'SOURCE_ERROR'
+    assert by_code[chunk2_fail_code].status == 'error'
+    assert by_code[chunk2_fail_code].error.error_type == 'SOURCE_ERROR'
+    # Other items in the failed second chunk still succeed via per-item fallback.
+    assert by_code[codes[17]].status == 'ok'

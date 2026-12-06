@@ -33,7 +33,8 @@ class DownloadProgress:
     message: str
 
     def __post_init__(self):
-        validate_identity(self.instrument, "instrument")
+        if self.instrument is not None:
+            validate_identity(self.instrument, "instrument")
         validate_nonnegative(self, "total", "finished")
 
 

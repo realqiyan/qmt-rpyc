@@ -59,7 +59,7 @@ from qmt_rpyc.contracts.trading import (
 
 from .schema import schema
 
-CONTRACT_VERSION = 9
+CONTRACT_VERSION = 10
 
 
 @dataclass(frozen=True)

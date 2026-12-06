@@ -157,6 +157,13 @@ def launch(config, verbose=False, timeout=30, environment=None):
     else:
         options['start_new_session'] = True
     log = runtime_dir() / 'server.log'
+    # Rotate server.log if it grows large so background stdout/stderr stays bounded.
+    try:
+        if log.exists() and log.stat().st_size > 5 * 1024 * 1024:
+            backup = runtime_dir() / 'server.log.1'
+            os.replace(str(log), str(backup))
+    except OSError:
+        pass
     # Windows venv python.exe may be a redirector whose PID differs from the
     # interpreter's. Correlate readiness with this launch, not the launcher PID.
     launch_id = secrets.token_hex(16)

@@ -12,6 +12,35 @@ from .winpipe import DEFAULT_PIPE
 logger = logging.getLogger(__name__)
 
 
+class _WakeableStopEvent:
+    """Stop event that can wake a sleeping wait() early without setting stopped."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._stopped = False
+        self._woken = False
+
+    def is_set(self):
+        return self._stopped
+
+    def set(self):
+        with self._cond:
+            self._stopped = True
+            self._cond.notify_all()
+
+    def wake(self):
+        with self._cond:
+            self._woken = True
+            self._cond.notify_all()
+
+    def wait(self, timeout=None):
+        with self._cond:
+            if not self._stopped and not self._woken:
+                self._cond.wait(timeout)
+            self._woken = False
+            return self._stopped
+
+
 def _is_connection_unavailable(exc):
     if not isinstance(exc, ProviderError) or exc.category != 'NOT_CONNECTED':
         return False
@@ -30,12 +59,27 @@ class ConnectionManager:
         # an SDK session or an account. The owned read-only bridge needs none.
         self.transport = transport or PipeTransport(pipe_name, request_timeout)
         self.interval, self.timeout = heartbeat_interval, heartbeat_timeout
+        self.max_failures = max(1, heartbeat_max_failures)
         self.max_attempts = reconnect_max_attempts
-        self.lock, self.stopping = threading.Lock(), threading.Event()
+        self.lock = threading.Lock()
+        self.stopping = _WakeableStopEvent()
         self.thread = None
         self.started = time.monotonic()
         self.state, self.error, self.heartbeat = 'uninitialized', '', ''
         self.failures = 0
+        if hasattr(self.transport, 'set_on_invalidate'):
+            self.transport.set_on_invalidate(self._on_transport_invalidated)
+
+    def _on_transport_invalidated(self):
+        with self.lock:
+            was_connected = self.state == 'connected'
+            if was_connected:
+                self.state = 'disconnected'
+                self.error = 'BigQMT bridge connection lost'
+        if was_connected:
+            logger.warning('QMT bridge connection lost; waiting for QMT and its bridge strategy')
+        if threading.current_thread() is not self.thread:
+            self.stopping.wake()
 
     def start(self):
         if self.thread is not None:
@@ -63,16 +107,23 @@ class ConnectionManager:
                 # strategy and must not consume the reconnection failure budget.
                 logger.info('BigQMT heartbeat deferred: local capacity is busy')
             except Exception as exc:
+                should_invalidate = False
                 with self.lock:
                     was_connected = self.state == 'connected'
                     self.failures += 1
-                    self.state = 'disconnected'
                     self.error = str(exc) if isinstance(exc, ProviderError) else 'BigQMT strategy bridge is unavailable'
+                    instance_lost = getattr(self.transport, 'instance', None) is None
                     exhausted = self.max_attempts and self.failures >= self.max_attempts
+                    if not was_connected or instance_lost or self.failures >= self.max_failures or exhausted:
+                        self.state = 'disconnected'
+                        should_invalidate = not instance_lost
                     if exhausted:
                         self.state = 'exhausted'
+                    disconnected_now = self.state != 'connected'
+                if should_invalidate and hasattr(self.transport, 'invalidate'):
+                    self.transport.invalidate()
                 if _is_connection_unavailable(exc):
-                    if was_connected:
+                    if was_connected and disconnected_now:
                         logger.warning('QMT bridge connection lost; waiting for QMT and its bridge strategy')
                     if not exhausted:
                         logger.info('Waiting for QMT bridge strategy; retrying in %ss (attempt %d)',
@@ -91,6 +142,8 @@ class ConnectionManager:
         self.stopping.set()
         if self.thread is not None:
             self.thread.join(min(self.timeout, self.transport.timeout) + 1)
+        if hasattr(self.transport, 'close_pool'):
+            self.transport.close_pool()
         with self.lock:
             self.state = 'stopped'
 

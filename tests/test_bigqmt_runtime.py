@@ -3,11 +3,36 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
-import pandas as pd
 import pytest
 
 from qmt_rpyc.adapters.bigqmt.bridge_runtime import BAR_FIELDS, StrategyRuntime, frame, plain
+
+
+class _FakeNumpyScalar:
+    ndim = 0
+
+    def __init__(self, value):
+        self._value = value
+
+    def item(self):
+        return self._value
+
+
+_FakeNumpyScalar.__module__ = 'numpy'
+
+
+class _FakeDataFrame:
+    def __init__(self, columns_map, index):
+        self.columns = list(columns_map.keys())
+        self.index = list(index)
+        self._rows = list(zip(*columns_map.values())) if columns_map else []
+
+    def itertuples(self, index=False, name=None):
+        return iter(self._rows)
+
+
+_FakeDataFrame.__name__ = 'DataFrame'
+_FakeDataFrame.__module__ = 'pandas.core.frame'
 
 
 def test_embedded_sources_parse_as_python36_without_native_sdk_imports():
@@ -20,9 +45,9 @@ def test_embedded_sources_parse_as_python36_without_native_sdk_imports():
 
 
 def test_native_frames_keep_duplicates_and_scalar_types_for_external_validation():
-    value = pd.DataFrame({'volume': [np.int64(1), np.int64(2)], 'close': [np.nan, 3.0]}, index=['20260101'] * 2)
+    value = _FakeDataFrame({'volume': [_FakeNumpyScalar(1), _FakeNumpyScalar(2)], 'close': [float('nan'), 3.0]}, index=['20260101'] * 2)
     assert frame(value) == {'columns': ['volume', 'close'], 'index': ['20260101'] * 2, 'data': [[1, None], [2, 3.0]]}
-    assert plain(np.int64(1782748800000)) == 1782748800000
+    assert plain(_FakeNumpyScalar(1782748800000)) == 1782748800000
     with pytest.raises(ValueError):
         plain(float('inf'))
     with pytest.raises(ValueError):
@@ -33,7 +58,7 @@ def test_native_daily_call_has_explicit_daily_period_and_no_subscription():
     calls = []
     def read(*args):
         calls.append(args)
-        return {'000001.SZ': pd.DataFrame({'volume': [100]}, index=['20260928'])}
+        return {'000001.SZ': _FakeDataFrame({'volume': [100]}, index=['20260928'])}
     runtime = StrategyRuntime(SimpleNamespace(get_market_data_ex=read), {})
     result = runtime.dispatch('daily_bars', dict(codes=['000001.SZ'], start='20260928', end='', count=1, adjustment='front_ratio', fill_data=False))
     assert calls == [(list(BAR_FIELDS), ['000001.SZ'], '1d', '20260928', '', 1, 'front_ratio', False, False)]

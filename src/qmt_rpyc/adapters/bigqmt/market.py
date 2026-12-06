@@ -58,12 +58,19 @@ class MarketAdapter:
                 items[item.code] = item
         return MarketTicks(tuple(items[code] for code in sorted(items)))
 
+    DAILY_BAR_BATCH_SIZE = 50
+
     def get_daily_bars(self, request: DailyBarsQuery) -> BatchResult[DailyBarSeries]:
         if not request.codes:
             return BatchResult(())
         start, end = v.sdk_range(request.start, request.end)
-        source = v.envelope(v.read(self.reader.get_daily_bars, request.codes, start, end,
-            request.count if request.count is not None else -1, request.adjustment, request.fill_data), request.codes)
+        count = request.count if request.count is not None else -1
+        source = {}
+        for offset in range(0, len(request.codes), self.DAILY_BAR_BATCH_SIZE):
+            chunk = request.codes[offset:offset + self.DAILY_BAR_BATCH_SIZE]
+            part = v.envelope(v.read(self.reader.get_daily_bars, chunk, start, end,
+                                     count, request.adjustment, request.fill_data), chunk)
+            source.update(part)
         def one(code):
             if code not in source:
                 raise ItemFailure('MISSING_RESULT', 'source omitted requested daily bars')

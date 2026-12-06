@@ -6,7 +6,7 @@ set "QMT_RPYC_ROOT=%LOCALAPPDATA%\qmt-rpyc"
 set "QMT_RPYC_VENV=%QMT_RPYC_ROOT%\venv"
 set "PYTHON_CMD="
 REM Keep the online installer pin aligned with the release version.
-set "QMT_RPYC_VERSION=0.9.2"
+set "QMT_RPYC_VERSION=0.10.0"
 set "QMT_RPYC_INDEX=https://pypi.org/simple"
 if not "%QMT_RPYC_VERSION:rc=%"=="%QMT_RPYC_VERSION%" set "QMT_RPYC_INDEX=https://test.pypi.org/simple"
 set "QMT_RPYC_DOWNLOAD=%TEMP%\qmt-rpyc-bootstrap-%RANDOM%-%RANDOM%"
@@ -37,14 +37,14 @@ if defined BUNDLED_WHEEL (
 echo Installing from: %INSTALL_SOURCE%
 echo First installation only. Existing configuration will be preserved.
 
-py -3.11 --version >nul 2>&1
-if not errorlevel 1 set "PYTHON_CMD=py -3.11"
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) and sys.maxsize > 2**32 else 1)" >nul 2>&1
+if not errorlevel 1 set "PYTHON_CMD=py -3"
 if not defined PYTHON_CMD (
-    py -3.10 --version >nul 2>&1
-    if not errorlevel 1 set "PYTHON_CMD=py -3.10"
+    python -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) and sys.maxsize > 2**32 else 1)" >nul 2>&1
+    if not errorlevel 1 set "PYTHON_CMD=python"
 )
 if not defined PYTHON_CMD (
-    echo [ERROR] Python 3.10 or 3.11 is required.
+    echo [ERROR] 64-bit Python 3.9 or newer is required.
     echo Download: https://www.python.org/downloads/windows/
     exit /b 1
 )
@@ -55,9 +55,9 @@ if not exist "%QMT_RPYC_VENV%\Scripts\python.exe" (
     if errorlevel 1 exit /b 1
 )
 
-"%QMT_RPYC_VENV%\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info[:2] in ((3, 10), (3, 11)) and sys.maxsize > 2**32 else 1)"
+"%QMT_RPYC_VENV%\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) and sys.maxsize > 2**32 else 1)"
 if errorlevel 1 (
-    echo [ERROR] The managed environment requires 64-bit Python 3.10 or 3.11.
+    echo [ERROR] The managed environment requires 64-bit Python 3.9 or newer.
     echo Environment: %QMT_RPYC_VENV%
     exit /b 1
 )

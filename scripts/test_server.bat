@@ -3,7 +3,7 @@ setlocal
 REM ============================================================
 REM qmt-rpyc Server Test Suite (Windows only)
 REM
-REM Runs the full suite using a synthetic SDK; no local QMT is required.
+REM Runs the full suite using a synthetic BigQMT bridge; no local QMT is required.
 REM
 REM Prerequisites:
 REM   - .venv created (run scripts\setup.bat first)

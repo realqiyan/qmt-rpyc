@@ -1,5 +1,6 @@
 """BigQMT STOCK trading with explicit identity reconciliation and no replay."""
 import logging
+import math
 import time
 import uuid
 from datetime import datetime
@@ -15,9 +16,22 @@ STATUSES = {48: 'UNREPORTED', 49: 'WAIT_REPORTING', 50: 'REPORTED', 51: 'CANCEL_
             52: 'PARTIAL_CANCEL_PENDING', 53: 'PARTIAL_CANCELLED', 54: 'CANCELLED',
             55: 'PARTIALLY_FILLED', 56: 'FILLED', 57: 'REJECTED'}
 
+_MIN_RECONCILE_READ_TIMEOUT = 0.5
+
 
 def unknown(message):
     return ProviderError('SOURCE_ERROR', '', message, 'sdk_execution', 'unknown')
+
+
+def _parse_order_timestamp(insert_date, insert_time):
+    date_part = str(insert_date or '').strip()
+    time_part = str(insert_time or '').strip()
+    if len(date_part) == 8 and date_part.isdigit():
+        if not time_part or time_part == '0':
+            time_part = '000000'
+        elif time_part.isdigit() and len(time_part) < 6:
+            time_part = time_part.zfill(6)
+    return datetime.strptime(date_part + time_part, '%Y%m%d%H%M%S').replace(tzinfo=SHANGHAI)
 
 
 class TradingAdapter:
@@ -33,7 +47,11 @@ class TradingAdapter:
             outcome = result.get('outcome')
             if outcome not in ('unknown', 'not_executed'):
                 raise unknown('invalid trading error outcome')
-            raise ProviderError('SOURCE_ERROR', '', 'BigQMT trading command failed: ' + str(result.get('error')),
+            error = result.get('error')
+            category = 'API_UNAVAILABLE' if error == 'API_UNAVAILABLE' else 'SOURCE_ERROR'
+            message = ('BigQMT trading API unavailable' if category == 'API_UNAVAILABLE'
+                       else 'BigQMT trading command failed: ' + str(error))
+            raise ProviderError(category, '', message,
                                 'sdk_execution' if outcome == 'unknown' else 'pre_execution', outcome)
         return result['data']
 
@@ -65,21 +83,31 @@ class TradingAdapter:
 
     def list_orders(self, r):
         kind, rows = self._read(r.account, 'ORDER', r.cancelable_only)
-        result = []
+        by_ref = {}
         for row in rows:
-            result.append(Order(account=r.account,
+            order = Order(account=r.account,
                 instrument=row['m_strInstrumentID'] + '.' + row['m_strExchangeID'],
                 order_id=row['m_strOrderRef'], exchange_order_id=row['m_strOrderSysID'] or None,
-                submitted_at=datetime.strptime(row['m_strInsertDate'] + row['m_strInsertTime'], '%Y%m%d%H%M%S').replace(tzinfo=SHANGHAI),
+                submitted_at=_parse_order_timestamp(row['m_strInsertDate'], row['m_strInsertTime']),
                 side={23: 'BUY', 24: 'SELL'}.get(row['m_nOpType'], 'UNKNOWN'),
                 pricing='UNKNOWN',
                 submitted_price=number(row['m_dLimitPrice']), requested_quantity=row['m_nVolumeTotalOriginal'],
                 filled_quantity=row['m_nVolumeTraded'], average_fill_price=number(row['m_dTradedPrice']),
                 status=STATUSES.get(row['m_nOrderStatus'], 'UNKNOWN'), source_status=row['m_nOrderStatus'],
-                source_status_message=row['m_strErrorMsg'], correlation_ref=row['m_strRemark']))
-        if len({o.order_id for o in result}) != len(result):
-            raise ValueError('duplicate order reference')
-        return tuple(sorted(result, key=lambda o: (o.submitted_at, o.order_id)))
+                source_status_message=row['m_strErrorMsg'], correlation_ref=row['m_strRemark'])
+            existing = by_ref.get(order.order_id)
+            if existing is not None:
+                # Some deployments emit both a local signal row (no sysid) and a broker row
+                # with the same m_strOrderRef; keep the broker row and reject true duplicates.
+                if existing.exchange_order_id is None and order.exchange_order_id is not None:
+                    by_ref[order.order_id] = order
+                elif existing.exchange_order_id is not None and order.exchange_order_id is None:
+                    continue
+                else:
+                    raise ValueError('duplicate order reference')
+            else:
+                by_ref[order.order_id] = order
+        return tuple(sorted(by_ref.values(), key=lambda o: (o.submitted_at, o.order_id)))
 
     def submit_order(self, r):
         marker = r.correlation_ref or 'qp' + uuid.uuid4().hex[:20]
@@ -89,17 +117,26 @@ class TradingAdapter:
         value = self._call('trade_submit', args)
         # Reconciliation runs outside QMT's callback: timers and heartbeats can progress.
         try:
-            before = set(value['before_refs'])
+            before = {ref for ref in value['before_refs'] if ref}
             deadline = self.clock() + self.observation_seconds
             while self.clock() < deadline:
-                _, rows = self._read(r.account, 'ORDER', timeout=max(.001, deadline - self.clock()))
+                remaining = deadline - self.clock()
+                read_timeout = max(_MIN_RECONCILE_READ_TIMEOUT, min(self.transport.timeout, remaining))
+                try:
+                    _, rows = self._read(r.account, 'ORDER', timeout=read_timeout)
+                except ProviderError as exc:
+                    if exc.outcome != 'unknown' and exc.category in ('SOURCE_ERROR', 'NOT_CONNECTED'):
+                        logger.warning('Transient read error while reconciling order (marker=%s): %s', marker, exc)
+                        self.sleep(.2)
+                        continue
+                    raise
                 matches = [row for row in rows if row['m_strRemark'] == marker]
                 for row in matches:
                     if (row['m_strOrderRef'] in before
                             or row['m_strInstrumentID'] + '.' + row['m_strExchangeID'] != r.instrument
                             or row['m_nVolumeTotalOriginal'] != r.quantity
                             or (row['m_nOpType'] in (23, 24) and row['m_nOpType'] != (23 if r.side == 'BUY' else 24))
-                            or (r.pricing == 'LIMIT' and row['m_dLimitPrice'] != r.price)):
+                            or (r.pricing == 'LIMIT' and not math.isclose(row['m_dLimitPrice'], r.price, rel_tol=0.0, abs_tol=1e-6))):
                         raise ValueError('submission correlation mismatch')
                 broker = [row for row in matches if row['m_strOrderSysID']]
                 if len(broker) > 1:
@@ -109,16 +146,18 @@ class TradingAdapter:
                 # establish an accepted order. Preserve source rows in queries.
                 selected = broker[0] if broker else matches[0] if len(matches) == 1 and matches[0]['m_nOrderStatus'] == 57 else None
                 if selected is not None:
+                    if selected['m_nOrderStatus'] == 57:
+                        return Rejected(selected['m_strErrorMsg'] or 'broker rejected order')
                     ref = selected['m_strOrderRef']
                     if not isinstance(ref, str) or not ref:
                         raise ValueError('missing submission reference')
-                    if selected['m_nOrderStatus'] == 57:
-                        return Rejected(selected['m_strErrorMsg'] or 'broker rejected order')
                     return Submitted(ref)
                 self.sleep(.2)
         except Exception as exc:
-            raise unknown('submission reconciliation failed; inspect orders; do not retry') from exc
-        raise unknown('submission not observed before deadline; inspect orders; do not retry')
+            logger.warning('Order submission reconciliation failed (marker=%s)', marker, exc_info=True)
+            raise unknown('submission reconciliation failed (marker=%s); inspect orders; do not retry' % marker) from exc
+        logger.warning('Order submission not observed before deadline (marker=%s)', marker)
+        raise unknown('submission not observed before deadline (marker=%s); inspect orders; do not retry' % marker)
 
     def cancel_order(self, r):
         value = self._call('trade_cancel', dict(account=r.account, target=asdict(r.target)))

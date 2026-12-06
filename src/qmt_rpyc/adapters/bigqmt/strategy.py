@@ -15,9 +15,20 @@ _service = None
 _bridge = None
 
 
+def _ensure_strategy_logging():
+    import sys
+    root = logging.getLogger()
+    if not root.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s'))
+        root.addHandler(handler)
+        root.setLevel(logging.WARNING)
+
+
 def init(ContextInfo):
     global _service, _bridge
     from datetime import datetime, timedelta
+    _ensure_strategy_logging()
     if _service is not None:
         raise RuntimeError("Bridge already initialized; stop the previous strategy")
     _bridge = BridgeQueue(StrategyRuntime(ContextInfo, globals()))

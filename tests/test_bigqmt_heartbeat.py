@@ -75,7 +75,7 @@ def test_waiting_and_restart_have_friendly_logs_and_restore_requests(monkeypatch
                               instance=instance, result=result))
 
     transport = PipeTransport(exchange_fn=exchange)
-    manager = ConnectionManager(transport=transport)
+    manager = ConnectionManager(transport=transport, heartbeat_max_failures=1)
     states = []
 
     def advance(interval):
@@ -125,3 +125,48 @@ def test_expected_failure_exhaustion_is_actionable_without_traceback(caplog):
     assert 'automatic retries stopped' in caplog.text
     assert 'Restart the service' in caplog.text
     assert 'retrying in' not in caplog.text
+
+
+def test_heartbeat_max_failures_tolerates_transient_timeouts_before_disconnecting(monkeypatch):
+    instance_id = '1' * 32
+    outcomes = [instance_id, TimeoutError('t1'), TimeoutError('t2'), TimeoutError('t3')]
+    step = 0
+
+    def exchange(name, raw, deadline):
+        outcome = outcomes[step]
+        if isinstance(outcome, Exception):
+            raise outcome
+        request = json.loads(raw)
+        return wire_dump(dict(version=BRIDGE_VERSION, id=request['id'],
+                              instance=outcome, result={'runtime': 'bigqmt', 'read_only': False}))
+
+    transport = PipeTransport(exchange_fn=exchange)
+    manager = ConnectionManager(transport=transport, heartbeat_max_failures=3)
+    snapshots = []
+
+    def advance(interval):
+        nonlocal step
+        health = manager.get_health_status()
+        snapshots.append((health['connected'], health['heartbeat_failures'], transport.instance))
+        step += 1
+        if step == len(outcomes):
+            manager.stopping.set()
+
+    monkeypatch.setattr(manager.stopping, 'wait', advance)
+    manager._run()
+    assert snapshots == [
+        (True, 0, instance_id),
+        (True, 1, instance_id),
+        (True, 2, instance_id),
+        (False, 3, None),
+    ]
+
+
+def test_invalidation_on_health_thread_does_not_wake_backoff():
+    import threading
+    manager = ConnectionManager()
+    manager.state = 'connected'
+    manager.thread = threading.current_thread()
+    manager._on_transport_invalidated()
+    assert manager.state == 'disconnected'
+    assert manager.stopping._woken is False

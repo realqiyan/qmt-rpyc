@@ -258,8 +258,27 @@ def test_restart_reuses_config_and_original_overrides(local_runtime, monkeypatch
         events.append((config, verbose, environment['QMT_RPYC_ADAPTER']))
         return {}
     monkeypatch.setattr(processes, 'launch', launch)
-    assert server.main(['restart']) == 0
+    with processes.instance_lock():
+        assert server.main(['restart']) == 0
     assert events == ['stop', ('saved.env', True, 'bigqmt')]
+
+
+def test_cold_restart_ignores_stale_overrides(local_runtime, monkeypatch):
+    from qmt_rpyc.cli import server
+    processes.write_state(dict(config='stale.env', verbose=True,
+                               overrides={'QMT_RPYC_BIGQMT_PIPE': 'stale_pipe'}))
+    monkeypatch.setenv('QMT_RPYC_BIGQMT_PIPE', 'fresh_pipe')
+    events = []
+    monkeypatch.setattr(processes, 'stop', lambda timeout: events.append('stop'))
+    def launch(config, verbose, environment):
+        events.append((str(config), verbose, environment['QMT_RPYC_BIGQMT_PIPE']))
+        return {}
+    monkeypatch.setattr(processes, 'launch', launch)
+    assert server.main(['restart']) == 0
+    assert len(events) == 1
+    assert events[0][0] != 'stale.env'
+    assert events[0][1] is False
+    assert events[0][2] == 'fresh_pipe'
 
 
 def test_drain_waits_for_reply_even_after_sdk_handler_returns():

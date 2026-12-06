@@ -23,7 +23,7 @@ def test_all_operations_and_nested_fields_are_documented():
         api = describe_api(name)
         for key in ('request', 'response', 'error'):
             check(api[key])
-    assert CONTRACT_HASH == 'e40edf9f3d8339d69fb60d89015e50fb6b35ea048d1408dd9ed9b345f230ab66'
+    assert CONTRACT_HASH == '0412c8f30bbd8b35931f5e07a67adbd1f0ce309fdef30c57577d4bc9935abf18'
 
 
 def test_list_is_one_description_per_operation_without_schemas(capsys):

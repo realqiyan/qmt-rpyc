@@ -17,7 +17,7 @@ local QMT paths, or raw production logs.
 ## Deployment boundary
 
 qmt-rpyc is designed for a trusted private LAN. Possession of
-`QMT_RPYC_AUTH_KEY` grants full access to the server instance, its Trader, and
+`QMT_RPYC_AUTH_KEY` grants full access to the server instance and
 all available account data. HMAC authenticates but does not encrypt RPC
 traffic. Use TLS or a VPN across untrusted networks.
 

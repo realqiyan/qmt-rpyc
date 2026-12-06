@@ -61,7 +61,7 @@ def test_exchange_failures_never_replay_a_request(fault):
 def test_bigqmt_factory_capabilities_and_downloads_do_not_need_bridge():
     channel, _, calls = transport()
     adapter = select_adapter('bigqmt')
-    assert not adapter.requires_native_sdk
+    assert adapter.name == 'bigqmt'
     providers = create_providers(SimpleNamespace(transport=channel))
     assert len(providers.capabilities.operations) == 24
     assert providers.capabilities.operations['trading.submit_order'].available
@@ -111,7 +111,7 @@ def test_mismatched_strategy_reports_expected_and_received_protocol_without_retr
         response['version'] = 4
         return wire_dump(response)
     channel.exchange = outdated
-    with pytest.raises(ProviderError, match='service expects 9, strategy reports 4'):
+    with pytest.raises(ProviderError, match='service expects 10, strategy reports 4'):
         channel.request('ping', {})
     assert len(calls) == 2
     assert channel.instance is None
@@ -146,3 +146,30 @@ def test_default_transport_reuses_one_persistent_client(monkeypatch):
     channel.request('ping', {})
     assert len(created) == 1
     assert len(created[0].calls) == 2
+
+
+def test_transport_recycles_pool_slot_on_unexpected_exception(monkeypatch):
+    import qmt_rpyc.adapters.bigqmt.transport as module
+
+    class CustomBoom(Exception):
+        pass
+
+    closed = []
+
+    class BoomClient:
+        def __init__(self, name):
+            pass
+
+        def exchange(self, raw, deadline):
+            raise CustomBoom('unexpected')
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(module, 'PipeClient', BoomClient)
+    channel = PipeTransport()
+    initial_size = channel.pool.qsize()
+    with pytest.raises(CustomBoom):
+        channel.request('ping', {})
+    assert closed == [True]
+    assert channel.pool.qsize() == initial_size

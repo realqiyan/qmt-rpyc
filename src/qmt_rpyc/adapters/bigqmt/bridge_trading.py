@@ -140,6 +140,10 @@ class StrategyTrading:
             else:
                 raise ValueError('unknown trade command')
             return {'ok': True, 'data': data}
+        except NotImplementedError as exc:
+            logging.getLogger(__name__).warning('Trading command %s unavailable (%s); dispatched=%s', command, exc, dispatched)
+            return {'ok': False, 'error': 'API_UNAVAILABLE',
+                    'outcome': 'unknown' if dispatched else 'not_executed'}
         except Exception as exc:
             logging.getLogger(__name__).warning('Trading command %s failed (%s); dispatched=%s', command, type(exc).__name__, dispatched)
             return {'ok': False, 'error': type(exc).__name__,

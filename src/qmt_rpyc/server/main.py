@@ -2,6 +2,7 @@
 import faulthandler
 import logging
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from qmt_rpyc.contracts.operations import CONTRACT_VERSION
 
 logger = logging.getLogger(__name__)
 _crash_fp = None
+_TLS_HANDSHAKE_TIMEOUT = 5.0
 
 
 def _enable_crash_log(log_dir):
@@ -33,6 +35,34 @@ def _enable_crash_log(log_dir):
         faulthandler.enable(file=_crash_fp, all_threads=True)
     except Exception:
         faulthandler.enable()
+
+
+def _make_tls_authenticator(context, inner=None, timeout=_TLS_HANDSHAKE_TIMEOUT):
+    """Perform TLS handshake per accepted connection in the worker thread."""
+    import ssl
+    from rpyc.utils.authenticators import AuthenticationError
+
+    def authenticate(sock):
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(timeout)
+        tls_sock = None
+        try:
+            tls_sock = context.wrap_socket(sock, server_side=True)
+        except (ssl.SSLError, OSError, socket.timeout) as exc:
+            raise AuthenticationError("TLS handshake failed: {}".format(exc)) from exc
+        try:
+            tls_sock.settimeout(previous_timeout)
+            if inner is not None:
+                return inner(tls_sock)
+            return tls_sock, {"tls": True}
+        except Exception:
+            try:
+                tls_sock.close()
+            except OSError:
+                pass
+            raise
+
+    return authenticate
 
 
 def _print_startup_info(cfg, cm):
@@ -85,16 +115,9 @@ def start_server(cfg, tls=None, runtime=None):
     port = cfg["port"]
     auth_key = cfg["auth_key"]
 
-    import socket
-
     from rpyc.utils.server import ThreadedServer
 
     adapter = select_adapter(cfg.get("adapter", DEFAULT_ADAPTER))
-    if adapter.requires_native_sdk:
-        from qmt_rpyc.server.sdk_loader import configured_sdk_path, load_sdk
-        sdk_path = cfg.get("xtquant_path", configured_sdk_path())
-        if sdk_path:
-            load_sdk(sdk_path)
     ConnectionManager = adapter.connection_type()
     from qmt_rpyc.server.auth_limiter import rate_limiter
     from qmt_rpyc.server.dispatch import Dispatcher
@@ -111,21 +134,16 @@ def start_server(cfg, tls=None, runtime=None):
     cm = None
     dm = None
     server = None
-    listener_socket = None
     interrupted = False
     try:
-        bridge_options = {} if adapter.requires_native_sdk else dict(
-            pipe_name=cfg.get('bigqmt_pipe', 'qmt_rpyc_bridge_v1'),
-            request_timeout=cfg.get('bigqmt_timeout', 30))
         cm = ConnectionManager(
-            path=cfg["qmt_path"],
-            session_id=cfg["qmt_session_id"],
-            account_id=cfg["qmt_account_id"],
+            account_id=cfg.get("qmt_account_id", ""),
             heartbeat_interval=cfg["heartbeat_interval"],
             heartbeat_timeout=cfg["heartbeat_timeout"],
             heartbeat_max_failures=cfg["heartbeat_max_failures"],
             reconnect_max_attempts=cfg["reconnect_max_attempts"],
-            **bridge_options,
+            pipe_name=cfg.get('bigqmt_pipe', 'qmt_rpyc_bridge_v1'),
+            request_timeout=cfg.get('bigqmt_timeout', 30),
         )
         dm = DownloadTaskManager(max_workers=2)
 
@@ -134,8 +152,6 @@ def start_server(cfg, tls=None, runtime=None):
         XtquantService._download_mgr = dm
         XtquantService._active_clients = 0
         XtquantService._request_gate = runtime.gate if runtime else None
-        # Validate SDK imports before opening the listener. Local installation
-        # failures are fatal; Trader construction and connection run separately.
         workers = int(os.environ.get('QMT_BATCH_MAX_WORKERS', '8'))
         if workers < 1:
             raise ValueError('QMT_BATCH_MAX_WORKERS must be positive')
@@ -147,10 +163,12 @@ def start_server(cfg, tls=None, runtime=None):
         source = adapter.create_providers(cm, workers)
         providers = decorate(source, repository, storage_config.policies, workers=workers,
             **adapter.storage_strategies(source))
+
         def health():
             result = dict(cm.get_health_status())
             result['persistent_data'] = repository.health()
             return result
+
         XtquantService._dispatcher = Dispatcher(providers, dm,
             health, lambda: XtquantService._active_clients,
             gate=runtime.gate if runtime else None)
@@ -174,23 +192,11 @@ def start_server(cfg, tls=None, runtime=None):
             if tls.get("ca_certs"):
                 context.load_verify_locations(cafile=tls["ca_certs"])
                 context.verify_mode = ssl.CERT_REQUIRED
+            authenticator = _make_tls_authenticator(context, authenticator)
 
-            listener_socket = socket.socket(
-                socket.AF_INET, socket.SOCK_STREAM)
-            listener_socket.setsockopt(
-                socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener_socket.bind((host, port))
-            listener_socket.listen(5)
-            listener_socket = context.wrap_socket(
-                listener_socket, server_side=True)
-            server = ThreadedServer(
-                XtquantService, hostname=host, port=port,
-                protocol_config=config, listener=listener_socket,
-                authenticator=authenticator)
-        else:
-            server = ThreadedServer(
-                XtquantService, hostname=host, port=port,
-                protocol_config=config, authenticator=authenticator)
+        server = ThreadedServer(
+            XtquantService, hostname=host, port=port,
+            protocol_config=config, authenticator=authenticator)
 
         if runtime is not None:
             runtime.attach(server, dm, cm)
@@ -205,8 +211,6 @@ def start_server(cfg, tls=None, runtime=None):
     finally:
         if server is not None:
             server.close()
-        elif listener_socket is not None:
-            listener_socket.close()
         if dm is not None:
             dm.shutdown()
         if cm is not None:
@@ -220,7 +224,8 @@ def start_server(cfg, tls=None, runtime=None):
 def main(config_path=None, verbose=False, runtime=None):
     cfg = _load_config(config_path)
     _validate_config(cfg)
-    setup_logging(cfg["log_dir"], verbose=verbose)
+    console = True if runtime is None else getattr(runtime, "foreground", True)
+    setup_logging(cfg["log_dir"], verbose=verbose, console=console)
     _enable_crash_log(cfg["log_dir"])
 
     tls = None

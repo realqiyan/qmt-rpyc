@@ -219,9 +219,21 @@ def test_observed_last_holder_only_dict_cannot_enter_scalar_report_encoding(tabl
         encode_raw_financial({'000001.SZ': raw})
 
 
+class _FakeNumpyScalar:
+    ndim = 0
+
+    def __init__(self, value):
+        self._value = value
+
+    def item(self):
+        return self._value
+
+
+_FakeNumpyScalar.__module__ = 'numpy'
+
+
 def test_numpy_scalars_are_converted_without_importing_numpy_in_strategy_module():
-    np = pytest.importorskip('numpy')
-    assert encode_raw_financial({'A': {'F': {np.int64(REPORT): np.float64(2.)}}}) == {'A': {'F': [[REPORT, 2.]]}}
+    assert encode_raw_financial({'A': {'F': {_FakeNumpyScalar(REPORT): _FakeNumpyScalar(2.)}}}) == {'A': {'F': [[REPORT, 2.]]}}
     script = Path(__file__).parents[1] / 'src/qmt_rpyc/adapters/bigqmt/financial_wire.py'
     ast.parse(script.read_text(), feature_version=(3, 6))
     assert script.read_text().isascii()

@@ -31,9 +31,14 @@ class PipeTransport:
             self.pool.put(None)
         self.instance = None
         self.lock = threading.Lock()
+        self._on_invalidate = None
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS - 1)
         self.heartbeat_slots = threading.BoundedSemaphore(1)
         self.active_business = self.active_heartbeat = 0
+
+    def set_on_invalidate(self, callback):
+        with self.lock:
+            self._on_invalidate = callback
 
     def diagnostics(self):
         with self.lock:
@@ -41,10 +46,37 @@ class PipeTransport:
                         heartbeat_capacity=1, active_business=self.active_business,
                         active_heartbeat=self.active_heartbeat, timeout_seconds=self.timeout)
 
-    def _invalidate(self, observed_instance):
+    def invalidate(self):
         with self.lock:
-            if self.instance == observed_instance:
+            observed = self.instance
+        if observed is not None:
+            self._invalidate(observed)
+
+    def _invalidate(self, observed_instance):
+        callback = None
+        with self.lock:
+            if self.instance == observed_instance and self.instance is not None:
                 self.instance = None
+                callback = self._on_invalidate
+        if callback is not None:
+            callback()
+
+    def close_pool(self):
+        """Close all pooled PipeClient handles and restore empty slot placeholders."""
+        clients = []
+        while True:
+            try:
+                clients.append(self.pool.get_nowait())
+            except queue.Empty:
+                break
+        for client in clients:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+        for _ in range(len(clients)):
+            self.pool.put(None)
 
     def _acquire_client(self, deadline):
         while True:
@@ -83,16 +115,14 @@ class PipeTransport:
             request = dict(version=BRIDGE_VERSION, instance=None if operation == 'ping' else instance,
                 id=request_id, operation=operation, arguments=dict(arguments),
                 expires_at=time.time() + max(0, deadline - time.monotonic()))
+            client = None
             try:
                 wire = wire_dump(request)
                 if self.exchange is not None:
                     raw = self.exchange(self.name, wire, deadline)
                 else:
                     client = self._acquire_client(deadline)
-                    try:
-                        raw = client.exchange(wire, deadline)
-                    finally:
-                        self.pool.put(client)
+                    raw = client.exchange(wire, deadline)
                 reply = wire_load(raw, RESPONSE_LIMIT)
                 expected = {'version', 'instance', 'id', 'error' if 'error' in reply else 'result'}
                 if (type(reply) is not dict or set(reply) != expected or type(reply['version']) is not int
@@ -111,6 +141,18 @@ class PipeTransport:
                     raise ValueError('bridge instance changed during request')
                 if time.monotonic() >= deadline:
                     raise TimeoutError('late bridge response')
+                if client is not None:
+                    self.pool.put(client)
+                    client = None
+            except TimeoutError as exc:
+                # A single timeout does not prove the bridge instance is dead;
+                # discard this pipe handle without invalidating global self.instance.
+                # ConnectionManager invalidates after consecutive heartbeat failures.
+                raise ProviderError('NOT_CONNECTED' if heartbeat else 'SOURCE_ERROR', '',
+                                    'BigQMT bridge request timed out',
+                                    'sdk_execution', 'unknown' if mutation else 'not_applicable') from exc
+            except ProviderError:
+                raise
             except (OSError, ValueError, TypeError, RuntimeError, RecursionError) as exc:
                 self._invalidate(instance)
                 message = 'BigQMT bridge exchange failed'
@@ -119,6 +161,13 @@ class PipeTransport:
                                 'come from the same official release, then check strategy logs')
                 raise ProviderError('NOT_CONNECTED', '', message,
                                     'sdk_execution', 'unknown' if mutation else 'not_applicable') from exc
+            finally:
+                if client is not None:
+                    try:
+                        client.close()
+                    finally:
+                        self.pool.put(None)
+                        client = None
             if 'error' in reply:
                 category = 'API_UNAVAILABLE' if reply['error'] == 'API_UNAVAILABLE' else 'SOURCE_ERROR'
                 if reply['error'] in ('STALE_INSTANCE', 'STOPPED'):

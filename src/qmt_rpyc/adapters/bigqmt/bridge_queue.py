@@ -9,7 +9,7 @@ import uuid
 
 from .bridge_runtime import ARGUMENTS
 
-BRIDGE_VERSION = 9
+BRIDGE_VERSION = 10
 REQUEST_LIMIT = 64 * 1024
 RESPONSE_LIMIT = 16 * 1024 * 1024
 MAX_WAIT_SECONDS = 120
@@ -143,7 +143,8 @@ class BridgeQueue:
         if threading.get_ident() != self.runtime.owner_thread:
             raise RuntimeError('bridge pump must run on the strategy thread')
         end = self.clock() + budget_seconds
-        for _ in range(max_calls):
+        executed = 0
+        while executed < max_calls:
             if self.closed or self.clock() >= end:
                 return
             try:
@@ -152,6 +153,7 @@ class BridgeQueue:
                 return
             if not ticket.claim():
                 continue
+            executed += 1
             try:
                 self.runtime.request_deadline = ticket.deadline
                 result = self.runtime.dispatch(ticket.request['operation'], ticket.request['arguments'])
