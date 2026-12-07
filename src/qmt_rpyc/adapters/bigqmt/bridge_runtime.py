@@ -17,7 +17,6 @@ BAR_FIELDS = ('open', 'high', 'low', 'close', 'volume', 'amount', 'settelementPr
 ARGUMENTS = {
     'ping': (), 'ticks': ('selectors',), 'instrument': ('code',), 'option_detail': ('code',),
     'option_codes': ('underlying',), 'option_map': (), 'index_members': ('index',),
-    'index_weight': ('index', 'code'),
     'dividends': ('code',), 'trading_dates': ('market', 'start', 'end', 'count'),
     'daily_bars': ('codes', 'start', 'end', 'count', 'adjustment', 'fill_data'),
     'financials': ('code', 'fields', 'start', 'end', 'date_basis'),
@@ -31,21 +30,39 @@ ARGUMENTS = {
 
 def plain(value):
     """Convert explicit native scalar containers, never serialize arbitrary objects."""
-    if type(value).__module__.startswith('numpy') and getattr(value, 'ndim', None) == 0:
-        value = value.item()
-    if value is None or type(value) in (str, bool, int):
+    kind = type(value)
+    if value is None or kind is str or kind is int or kind is bool:
         return value
-    if type(value) is float:
+    if kind is float:
         if math.isnan(value):
             return None
         if not math.isfinite(value):
             raise ValueError('source infinity is not serializable')
         return value
+    if kind is list or kind is tuple:
+        return [plain(item) for item in value]
+    if kind is dict:
+        for key in value:
+            if type(key) is not str:
+                raise ValueError('non-string mapping key requires an explicit wire encoding')
+        return {key: plain(item) for key, item in value.items()}
+    if kind.__module__.startswith('numpy') and getattr(value, 'ndim', None) == 0:
+        value = value.item()
+        kind = type(value)
+        if value is None or kind is str or kind is int or kind is bool:
+            return value
+        if kind is float:
+            if math.isnan(value):
+                return None
+            if not math.isfinite(value):
+                raise ValueError('source infinity is not serializable')
+            return value
     if isinstance(value, (list, tuple)):
         return [plain(item) for item in value]
     if isinstance(value, dict):
-        if any(type(key) is not str for key in value):
-            raise ValueError('non-string mapping key requires an explicit wire encoding')
+        for key in value:
+            if type(key) is not str:
+                raise ValueError('non-string mapping key requires an explicit wire encoding')
         return {key: plain(item) for key, item in value.items()}
     raise ValueError('unsupported native value type')
 
@@ -172,7 +189,10 @@ class StrategyRuntime:
                 args['start'], args['end'], args['count'], args['adjustment'], args['fill_data'], False)
             if not isinstance(raw, dict):
                 raise ValueError('daily result must be code-keyed')
-            result = {code: frame(table) for code, table in raw.items()}
+            for code in raw:
+                if type(code) is not str:
+                    raise ValueError('non-string mapping key requires an explicit wire encoding')
+            return {code: frame(table) for code, table in raw.items()}
         elif operation == 'instrument':
             result = self._context('get_instrumentdetail', args['code'])
         elif operation == 'option_detail':
@@ -183,13 +203,11 @@ class StrategyRuntime:
             result = self._context('get_option_undl_data', '')
         elif operation == 'index_members':
             result = self._context('get_sector', args['index'])
-        elif operation == 'index_weight':
-            result = self._context('get_weight_in_index', args['index'], args['code'])
         elif operation == 'dividends':
             raw = self._context('get_divid_factors', args['code'])
             if not isinstance(raw, dict):
                 raise ValueError('dividend result must be a time-keyed mapping')
-            result = [[plain(key), plain(values)] for key, values in raw.items()]
+            return [[plain(key), plain(values)] for key, values in raw.items()]
         elif operation == 'trading_dates':
             # ContextInfo expects a security, not a market token. Keep the
             # representative-index choice private and explicit for validation.
@@ -203,6 +221,6 @@ class StrategyRuntime:
                 raise ValueError('financial field selection must be bounded')
             if any(type(field) is not str or field.split('.', 1)[0] not in allowed_tables for field in args['fields']):
                 raise ValueError('financial table is outside scope')
-            result = encode_raw_financial(self._context('get_raw_financial_data', args['fields'],
+            return encode_raw_financial(self._context('get_raw_financial_data', args['fields'],
                 [args['code']], args['start'], args['end'], args['date_basis']))
         return plain(result)

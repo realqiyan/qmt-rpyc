@@ -66,9 +66,6 @@ class StrategyReader:
     def get_index_members(self, index):
         return self.transport.request('index_members', {'index': index})
 
-    def get_index_weight(self, index, code):
-        return self.transport.request('index_weight', dict(index=index, code=code))
-
     def get_dividend_factors(self, code):
         return self.transport.request('dividends', {'code': code})
 

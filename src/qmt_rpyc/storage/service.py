@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import partial
 import logging
+import math
 
 from qmt_rpyc.adapters.errors import ProviderError
 from qmt_rpyc.contracts.common import BatchResult, CachedCodesRequest, Failure, ItemError, Success
@@ -63,7 +64,7 @@ class PersistentData:
         capability = self.source.capabilities.operations[operation]
         if not capability.available:
             raise ProviderError('API_UNAVAILABLE', operation, capability.reason)
-        result = codec.decode(OPERATIONS[operation].response_type, codec.encode(method(request)))
+        result = codec.validate(OPERATIONS[operation].response_type, method(request))
         validate_result(operation, request, result)
         return result
 
@@ -84,6 +85,8 @@ class PersistentData:
             except Exception:
                 logger.exception('Persistent query failed for one item')
                 return Failure(code, ItemError('SOURCE_ERROR', 'source item failed'))
+        if len(request.codes) == 1:
+            return BatchResult((run(request.codes[0]),))
         with ThreadPoolExecutor(max_workers=min(self.workers, len(request.codes))) as pool:
             return BatchResult(tuple(pool.map(run, request.codes)))
 
@@ -122,11 +125,12 @@ class PersistentData:
             for code in sorted(request.codes):
                 stack.enter_context(self.locks.hold(('security', code)))
             results, missing = {}, []
+            cached_map = None if request.refresh else self.repository.read_many(
+                dataset, request.codes, '', FULL_START, FULL_END, self.policies[dataset], self.clock(), 'complete')
             for code in request.codes:
-                cached = None if request.refresh else self.read(
-                    Partition(dataset,code),FULL_START,FULL_END,dataset,'complete')
+                cached = None if cached_map is None else cached_map.get(code)
                 if cached is not None and cached.state_updated is not None and len(cached.rows) == 1:
-                    results[code] = Success(code,cached.rows[0])
+                    results[code] = Success(code, cached.rows[0])
                 else:
                     missing.append(code)
             if missing:
@@ -576,8 +580,13 @@ class PersistentData:
         if request.count is not None:
             # A counted request counts filled rows too, so the trim follows the filling.
             adjusted = adjusted[-request.count:]
-        result = codec.decode(DailyBarSeries, codec.encode(
-            DailyBarSeries(adjusted, request.adjustment)))
+        if request.adjustment != 'none':
+            isfinite = math.isfinite
+            for row in adjusted:
+                for val in (row.open, row.high, row.low, row.close, row.previous_close):
+                    if val is not None and not isfinite(val):
+                        raise codec.ProtocolError('non-finite number')
+        result = DailyBarSeries(adjusted, request.adjustment)
         self.repository.write(writes)
         return result
 

@@ -1,4 +1,5 @@
 """Correlated, bounded service transport; no automatic call replay."""
+import math
 import queue
 import threading
 import time
@@ -14,11 +15,24 @@ class BridgeCapacityError(ProviderError):
         super().__init__('SOURCE_ERROR', '', 'BigQMT bridge capacity wait expired')
 
 
+def _validate_timeout(value, upper=None):
+    if type(value) not in (int, float):
+        raise ValueError('bridge timeout must be a positive finite number')
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise ValueError('bridge timeout must be a positive finite number') from exc
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ValueError('bridge timeout must be a positive finite number')
+    if upper is not None and numeric > upper:
+        raise ValueError('bridge timeout is outside supported range')
+    return value
+
+
 class PipeTransport:
     def __init__(self, name=DEFAULT_PIPE, timeout=30, exchange_fn=None):
         pipe_path(name)
-        if not 0 < timeout <= MAX_WAIT_SECONDS:
-            raise ValueError('bridge timeout is outside supported range')
+        _validate_timeout(timeout, upper=MAX_WAIT_SECONDS)
         self.name, self.timeout = name, timeout
         # An injected exchange is the one-shot test seam; production reuses one
         # persistent connection per concurrent slot, so the strategy never
@@ -30,6 +44,7 @@ class PipeTransport:
         for _ in range(MAX_CONNECTIONS):
             self.pool.put(None)
         self.instance = None
+        self._invalidation_generation = 0
         self.lock = threading.Lock()
         self._on_invalidate = None
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS - 1)
@@ -57,6 +72,7 @@ class PipeTransport:
         with self.lock:
             if self.instance == observed_instance and self.instance is not None:
                 self.instance = None
+                self._invalidation_generation += 1
                 callback = self._on_invalidate
         if callback is not None:
             callback()
@@ -97,10 +113,13 @@ class PipeTransport:
 
     def request(self, operation, arguments, timeout=None):
         mutation = operation in ('trade_submit', 'trade_cancel')
+        if timeout is not None:
+            _validate_timeout(timeout)
         wait = self.timeout if timeout is None else min(timeout, self.timeout)
         deadline = time.monotonic() + wait
         with self.lock:
             instance = self.instance
+            invalidation_gen = self._invalidation_generation
         if operation != 'ping' and instance is None:
             raise ProviderError('NOT_CONNECTED', '', 'BigQMT strategy bridge is not connected')
         heartbeat = operation == 'ping'
@@ -179,6 +198,8 @@ class PipeTransport:
                 if reply['result'] != {'runtime': 'bigqmt', 'read_only': False}:
                     raise ProviderError('NOT_CONNECTED', '', 'Unexpected BigQMT bridge runtime')
                 with self.lock:
+                    if self._invalidation_generation != invalidation_gen:
+                        raise ProviderError('NOT_CONNECTED', '', 'BigQMT bridge was invalidated during ping')
                     self.instance = reply['instance']
             return reply['result']
         finally:

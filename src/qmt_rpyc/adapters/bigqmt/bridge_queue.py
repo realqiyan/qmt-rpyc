@@ -50,13 +50,13 @@ class Ticket:
     def _error(self, code):
         return self.owner.reply(self.request['id'], error=code)
 
-    def cancel(self):
+    def cancel(self, error=None):
         # One lock linearizes cancellation and the queued -> running transition.
         # Running native calls cannot be interrupted; discard their late result.
         with self.lock:
             if self.state in ('queued', 'running'):
                 self.state = 'cancelled'
-                self.response = None
+                self.response = None if error is None else self._error(error)
 
     def claim(self):
         with self.owner.lock, self.lock:
@@ -64,6 +64,7 @@ class Ticket:
                 return False
             if self.owner.closed:
                 self.state = 'cancelled'
+                self.response = self._error('STOPPED')
                 return False
             if self.owner.clock() >= self.deadline:
                 self.state, self.response = 'done', self._error('EXPIRED')
@@ -79,7 +80,9 @@ class Ticket:
 
     def poll(self):
         with self.lock:
-            if self.state in ('queued', 'running') and self.owner.clock() >= self.deadline:
+            if self.state == 'queued' and self.owner.closed:
+                self.state, self.response = 'cancelled', self._error('STOPPED')
+            elif self.state in ('queued', 'running') and self.owner.clock() >= self.deadline:
                 self.state, self.response = 'done', self._error('EXPIRED')
             return self.response
 
@@ -115,9 +118,17 @@ class BridgeQueue:
                 or type(request['operation']) is not str or request['operation'] not in ARGUMENTS
                 or type(request['arguments']) is not dict
                 or set(request['arguments']) != set(ARGUMENTS[request['operation']])
-                or type(request['expires_at']) not in (int, float) or not math.isfinite(request['expires_at'])):
+                or type(request['expires_at']) not in (int, float)):
             raise ValueError('invalid bridge request')
-        remaining = request['expires_at'] - self.wall_clock()
+        try:
+            expires_at = float(request['expires_at'])
+            if not math.isfinite(expires_at):
+                raise ValueError('invalid bridge request')
+            remaining = expires_at - self.wall_clock()
+            if not math.isfinite(remaining):
+                raise ValueError('invalid bridge request')
+        except OverflowError:
+            raise ValueError('invalid bridge request')
         ticket = Ticket(self, request, self.clock() + max(0, min(MAX_WAIT_SECONDS, remaining)))
         error = None
         if request['version'] != BRIDGE_VERSION:
@@ -170,6 +181,6 @@ class BridgeQueue:
             self.closed = True
             while True:
                 try:
-                    self.pending.get_nowait().cancel()
+                    self.pending.get_nowait().cancel('STOPPED')
                 except queue.Empty:
                     return

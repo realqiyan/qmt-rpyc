@@ -232,7 +232,7 @@ class PipeChannel(HandleOwner):
                 return self.close()
             try:
                 self.ticket = self.bridge.submit(pending.buffer.raw[:pending.count.value])
-            except (ValueError, TypeError, UnicodeError, RecursionError):
+            except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
                 return self.close()
         else:
             # Reuse the connection for the next request. Closing after one

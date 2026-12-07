@@ -6,7 +6,7 @@ in the external service; the bridge owns scheduling calls on the QMT thread.
 import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from typing import Callable, Mapping, Optional, Protocol, Sequence
 
 from qmt_rpyc.adapters.errors import ItemFailure, ProviderError
@@ -17,10 +17,10 @@ from qmt_rpyc.contracts.options import (
     ExpiryDates, ExpiryDatesRequest, OptionChain, OptionChainRequest, OptionContract,
 )
 from qmt_rpyc.transport.codec import decode, encode
+from . import conversions as v
 from .cache import DiscoveryCache
 
 logger = logging.getLogger(__name__)
-_SHANGHAI = timezone(timedelta(hours=8))
 
 
 class OptionReader(Protocol):
@@ -30,28 +30,6 @@ class OptionReader(Protocol):
     def get_option_detail(self, code: str) -> Optional[Mapping[str, object]]: ...
     def get_option_details(self, codes: Sequence[str]) -> Mapping: ...
     def get_instrument_detail(self, code: str) -> Optional[Mapping[str, object]]: ...
-
-
-def _market_date():
-    return datetime.now(_SHANGHAI).date()
-
-
-def _day(value):
-    if type(value) not in (str, int):
-        raise ValueError('source date must be YYYYMMDD')
-    text = str(value)
-    if len(text) != 8 or not text.isascii() or not text.isdecimal():
-        raise ValueError('source date must be YYYYMMDD')
-    return datetime.strptime(text, '%Y%m%d').date()
-
-
-def _identity(code, row):
-    if not isinstance(row, Mapping):
-        raise ValueError('source detail must be a mapping')
-    # Preserve the requested broker suffix, including SHO/SZO. ExchangeID is
-    # not a general suffix mapping for all QMT instrument classes.
-    if row.get('InstrumentID') not in (code, code.rsplit('.', 1)[0]):
-        raise ValueError('source instrument identity mismatch')
 
 
 def _underlying(row):
@@ -68,18 +46,8 @@ def _unit(value):
     return int(value)
 
 
-def _read(method, *args):
-    try:
-        return method(*args)
-    except ProviderError:
-        raise
-    except Exception as exc:
-        logger.exception('BigQMT option source read failed')
-        raise ProviderError('SOURCE_ERROR', '', 'source read failed', 'sdk_execution', 'not_applicable') from exc
-
-
 class OptionsAdapter:
-    def __init__(self, reader: OptionReader, workers: int = 8, market_date: Callable[[], date] = _market_date,
+    def __init__(self, reader: OptionReader, workers: int = 8, market_date: Callable[[], date] = v.market_date,
                  cache=None):
         if type(workers) is not int or workers < 1:
             raise ValueError('workers must be a positive integer')
@@ -102,21 +70,21 @@ class OptionsAdapter:
         if not r.codes:
             return BatchResult(())
         grouped = getattr(self.reader, 'get_contract_records', None)
-        rows = _read(grouped, r.codes) if grouped is not None else None
+        rows = v.read(grouped, r.codes) if grouped is not None else None
         def one(code):
             try:
-                row = rows[code] if rows is not None else _read(self.reader.get_option_detail, code)
+                row = rows[code] if rows is not None else v.read(self.reader.get_option_detail, code)
                 if isinstance(row, Mapping) and row.get('_read_error') is True:
                     raise ItemFailure('SOURCE_ERROR', 'source option record read failed')
                 if row is None or row == {}:
                     raise ItemFailure('NOT_FOUND', 'source returned no option')
-                _identity(code, row)
-                instrument = row['_instrument'] if '_instrument' in row else _read(self.reader.get_instrument_detail, code)
+                v.identity(code, row)
+                instrument = row['_instrument'] if '_instrument' in row else v.read(self.reader.get_instrument_detail, code)
                 if instrument is None or instrument == {}:
                     raise ItemFailure('MISSING_RESULT', 'option name unavailable')
-                _identity(code, instrument)
+                v.identity(code, instrument)
                 value = dict(underlying=_underlying(row), name=instrument['InstrumentName'],
-                             option_type=row['optType'], expiry_date=_day(row['ExpireDate']),
+                             option_type=row['optType'], expiry_date=v.day(row['ExpireDate']),
                              strike_price=row['OptExercisePrice'], contract_unit=_unit(row['OptUnit']))
                 return Success(code, decode(OptionContract, encode(value)))
             except ProviderError as exc:
@@ -139,7 +107,7 @@ class OptionsAdapter:
         return value
 
     def _load_candidates(self, underlying, today):
-        codes = _read(self.reader.get_option_codes, underlying)
+        codes = v.read(self.reader.get_option_codes, underlying)
         if not isinstance(codes, (list, tuple)):
             raise ValueError('source option codes must be a sequence')
         for code in codes:
@@ -148,15 +116,15 @@ class OptionsAdapter:
             raise ValueError('duplicate option discovery identity')
         if len(codes) > 10000:
             raise ValueError('option discovery exceeds bounded source size')
-        rows = _read(self.reader.get_option_details, codes) if codes else {}
+        rows = v.read(self.reader.get_option_details, codes) if codes else {}
         if not isinstance(rows, Mapping) or set(rows) != set(codes):
             raise ValueError('incomplete option discovery result')
         def one(code):
             row = rows[code]
-            _identity(code, row)
+            v.identity(code, row)
             if _underlying(row) != underlying:
                 raise ValueError('source option underlying mismatch')
-            return code, _day(row['ExpireDate'])
+            return code, v.day(row['ExpireDate'])
         return tuple((code, expiry) for code, expiry in self._map(codes, one) if expiry >= today)
 
     def _fresh_candidates(self, underlying, today):

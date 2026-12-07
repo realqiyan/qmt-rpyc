@@ -282,7 +282,7 @@ def test_codec_decode_list_annotation():
 
 
 def test_bigqmt_dividend_coverage_does_not_freeze_future_dividends(tmp_path):
-    from tests.test_persistent_storage import Source, START, END, NOW
+    from tests.storage_test_helpers import Source, START, END, NOW
 
     source = Source()
     day1_event = DividendEvent(END, NOW, 0.9, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -305,7 +305,7 @@ def test_bigqmt_dividend_coverage_does_not_freeze_future_dividends(tmp_path):
 
 
 def test_event_cutoff_with_suspension_days_derives_back_adjustment(tmp_path):
-    from tests.test_persistent_storage import Source, START, END, NOW, bar
+    from tests.storage_test_helpers import Source, START, END, NOW, bar
 
     source = Source()
     sessions = tuple(START + timedelta(days=i) for i in range(5))
@@ -327,7 +327,7 @@ def test_event_cutoff_with_suspension_days_derives_back_adjustment(tmp_path):
 
 
 def test_counted_and_non_refresh_fallback_do_not_erase_verified_coverage(tmp_path):
-    from tests.test_persistent_storage import Source, START, END, NOW, bar
+    from tests.storage_test_helpers import Source, START, END, NOW, bar
 
     source = Source()
     config = StorageConfig.from_config({}, tmp_path)
@@ -389,7 +389,7 @@ def test_connection_manager_invalidates_transport_when_exhausted_before_max_fail
 
 
 def test_counted_front_with_event_cutoff_and_empty_rows_does_not_fail_on_old_gugai(tmp_path):
-    from tests.test_persistent_storage import Source, END, NOW
+    from tests.storage_test_helpers import Source, END, NOW
 
     source = Source()
     source.rows = ()
@@ -410,7 +410,7 @@ def test_counted_front_with_event_cutoff_and_empty_rows_does_not_fail_on_old_gug
 
 
 def test_dividend_state_hit_respects_shorter_dividend_events_ttl(tmp_path):
-    from tests.test_persistent_storage import Source, END, NOW
+    from tests.storage_test_helpers import Source, END, NOW
 
     source = Source()
     event = DividendEvent(END, NOW, 0.9, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)

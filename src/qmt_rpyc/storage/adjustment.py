@@ -1,8 +1,10 @@
 """Pure local price derivation. Adapter policy decides which cases are verified."""
+from bisect import bisect_left, bisect_right
 from dataclasses import replace
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 import math
 
+from qmt_rpyc.contracts.market import DailyBar
 from .policy import SHANGHAI
 
 PRICE_FIELDS = ('open', 'high', 'low', 'close', 'previous_close')
@@ -10,6 +12,26 @@ PRICE_FIELDS = ('open', 'high', 'low', 'close', 'previous_close')
 
 class UnsupportedDerivation(ValueError):
     pass
+
+
+def _check_prices(o, h, l, c, pc, _isfinite=math.isfinite):
+    if ((o is not None and not _isfinite(o))
+            or (h is not None and not _isfinite(h))
+            or (l is not None and not _isfinite(l))
+            or (c is not None and not _isfinite(c))
+            or (pc is not None and not _isfinite(pc))):
+        raise UnsupportedDerivation('non-finite derived price')
+
+
+def _build_bar(row, o, h, l, c, pc):
+    _check_prices(o, h, l, c, pc)
+    if type(row) is DailyBar:
+        return DailyBar(
+            row.trade_date, row.source_time, o, h, l, c, pc,
+            row.volume, row.turnover, row.open_interest,
+            row.source_suspension_flag, row.settlement_price,
+        )
+    return replace(row, open=o, high=h, low=l, close=c, previous_close=pc)
 
 
 class AdjustmentPolicy:
@@ -34,36 +56,163 @@ class AdjustmentPolicy:
             return tuple(rows)
         if not rows:
             return ()
-        boundary = min(row.trade_date for row in rows) if mode.startswith('front') else max(row.trade_date for row in rows)
+        is_front = mode.startswith('front')
+        boundary = min(row.trade_date for row in rows) if is_front else max(row.trade_date for row in rows)
         relevant_events = tuple(event for event in events if
-            (event.event_date > boundary if mode.startswith('front') else event.event_date <= boundary))
+            (event.event_date > boundary if is_front else event.event_date <= boundary))
         if not self.supports(relevant_events, mode):
             raise UnsupportedDerivation('adjustment has not been verified for this source')
+        if not relevant_events:
+            for row in rows:
+                _check_prices(row.open, row.high, row.low, row.close, row.previous_close)
+            return tuple(rows)
+        ordered = sorted(relevant_events, key=lambda event: event.event_date)
+        if not is_front:
+            ordered.reverse()
+        keys = []
+        factors = []
+        is_affine = mode in ('front', 'back')
+        isfinite = math.isfinite
+        for event in ordered:
+            ratio = 1 + event.stock_bonus + event.stock_gift + event.allotment_quantity
+            offset = event.allotment_price * event.allotment_quantity - event.interest
+            dr = event.dr
+            if ratio <= 0 or not isfinite(ratio) or not isfinite(offset) or dr <= 0 or not isfinite(dr):
+                raise UnsupportedDerivation('invalid event factor')
+            keys.append(event.event_date if is_front else -event.event_date.toordinal())
+            factors.append((offset, ratio) if is_affine else dr)
+        if mode not in ('front', 'back', 'front_ratio', 'back_ratio'):
+            raise UnsupportedDerivation('unknown adjustment')
+        factors = tuple(factors)
+        n_events = len(factors)
         result = []
-        for row in rows:
-            relevant = [event for event in events if
-                        (event.event_date > row.trade_date if mode.startswith('front') else event.event_date <= row.trade_date)]
-            relevant.sort(key=lambda event: event.event_date, reverse=mode.startswith('back'))
-            values = {name: getattr(row, name) for name in PRICE_FIELDS}
-            for event in relevant:
-                ratio = 1 + event.stock_bonus + event.stock_gift + event.allotment_quantity
-                offset = event.allotment_price * event.allotment_quantity - event.interest
-                if ratio <= 0 or not math.isfinite(ratio) or event.dr <= 0 or not math.isfinite(event.dr):
-                    raise UnsupportedDerivation('invalid event factor')
-                for name, value in values.items():
-                    if value is None:
-                        continue
-                    if mode == 'front':
-                        values[name] = (value + offset) / ratio
-                    elif mode == 'back':
-                        values[name] = value * ratio - offset
-                    elif mode == 'front_ratio':
-                        values[name] = value / event.dr
-                    elif mode == 'back_ratio':
-                        values[name] = value * event.dr
-                    else:
-                        raise UnsupportedDerivation('unknown adjustment')
-            result.append(replace(row, **values))
+        append = result.append
+        prev_idx = -1
+        cur = ()
+        if mode == 'front':
+            for row in rows:
+                idx = bisect_right(keys, row.trade_date)
+                if idx == n_events:
+                    _check_prices(row.open, row.high, row.low, row.close, row.previous_close)
+                    append(row)
+                    continue
+                if idx != prev_idx:
+                    prev_idx = idx
+                    cur = factors[idx:]
+                o, h, l, c, pc = row.open, row.high, row.low, row.close, row.previous_close
+                if o is not None and h is not None and l is not None and c is not None and pc is not None:
+                    for offset, ratio in cur:
+                        o = (o + offset) / ratio
+                        h = (h + offset) / ratio
+                        l = (l + offset) / ratio
+                        c = (c + offset) / ratio
+                        pc = (pc + offset) / ratio
+                else:
+                    for offset, ratio in cur:
+                        if o is not None:
+                            o = (o + offset) / ratio
+                        if h is not None:
+                            h = (h + offset) / ratio
+                        if l is not None:
+                            l = (l + offset) / ratio
+                        if c is not None:
+                            c = (c + offset) / ratio
+                        if pc is not None:
+                            pc = (pc + offset) / ratio
+                append(_build_bar(row, o, h, l, c, pc))
+        elif mode == 'back':
+            for row in rows:
+                idx = bisect_left(keys, -row.trade_date.toordinal())
+                if idx == n_events:
+                    _check_prices(row.open, row.high, row.low, row.close, row.previous_close)
+                    append(row)
+                    continue
+                if idx != prev_idx:
+                    prev_idx = idx
+                    cur = factors[idx:]
+                o, h, l, c, pc = row.open, row.high, row.low, row.close, row.previous_close
+                if o is not None and h is not None and l is not None and c is not None and pc is not None:
+                    for offset, ratio in cur:
+                        o = o * ratio - offset
+                        h = h * ratio - offset
+                        l = l * ratio - offset
+                        c = c * ratio - offset
+                        pc = pc * ratio - offset
+                else:
+                    for offset, ratio in cur:
+                        if o is not None:
+                            o = o * ratio - offset
+                        if h is not None:
+                            h = h * ratio - offset
+                        if l is not None:
+                            l = l * ratio - offset
+                        if c is not None:
+                            c = c * ratio - offset
+                        if pc is not None:
+                            pc = pc * ratio - offset
+                append(_build_bar(row, o, h, l, c, pc))
+        elif mode == 'front_ratio':
+            for row in rows:
+                idx = bisect_right(keys, row.trade_date)
+                if idx == n_events:
+                    _check_prices(row.open, row.high, row.low, row.close, row.previous_close)
+                    append(row)
+                    continue
+                if idx != prev_idx:
+                    prev_idx = idx
+                    cur = factors[idx:]
+                o, h, l, c, pc = row.open, row.high, row.low, row.close, row.previous_close
+                if o is not None and h is not None and l is not None and c is not None and pc is not None:
+                    for dr in cur:
+                        o = o / dr
+                        h = h / dr
+                        l = l / dr
+                        c = c / dr
+                        pc = pc / dr
+                else:
+                    for dr in cur:
+                        if o is not None:
+                            o = o / dr
+                        if h is not None:
+                            h = h / dr
+                        if l is not None:
+                            l = l / dr
+                        if c is not None:
+                            c = c / dr
+                        if pc is not None:
+                            pc = pc / dr
+                append(_build_bar(row, o, h, l, c, pc))
+        else:  # back_ratio
+            for row in rows:
+                idx = bisect_left(keys, -row.trade_date.toordinal())
+                if idx == n_events:
+                    _check_prices(row.open, row.high, row.low, row.close, row.previous_close)
+                    append(row)
+                    continue
+                if idx != prev_idx:
+                    prev_idx = idx
+                    cur = factors[idx:]
+                o, h, l, c, pc = row.open, row.high, row.low, row.close, row.previous_close
+                if o is not None and h is not None and l is not None and c is not None and pc is not None:
+                    for dr in cur:
+                        o = o * dr
+                        h = h * dr
+                        l = l * dr
+                        c = c * dr
+                        pc = pc * dr
+                else:
+                    for dr in cur:
+                        if o is not None:
+                            o = o * dr
+                        if h is not None:
+                            h = h * dr
+                        if l is not None:
+                            l = l * dr
+                        if c is not None:
+                            c = c * dr
+                        if pc is not None:
+                            pc = pc * dr
+                append(_build_bar(row, o, h, l, c, pc))
         return tuple(result)
 
 
@@ -96,4 +245,6 @@ class FillPolicy:
 
 def midnight(day):
     """The Shanghai midnight a daily bar carries as its source time, in UTC."""
+    if day == date.min:
+        raise ValueError('Shanghai midnight for date.min precedes UTC range')
     return datetime.combine(day, time.min, SHANGHAI).astimezone(timezone.utc)

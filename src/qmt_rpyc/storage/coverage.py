@@ -1,15 +1,22 @@
 """Coverage algebra and source evidence: absence is never inferred from min/max."""
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Protocol
 
 DAY = timedelta(days=1)
+
+
+def _validated(intervals):
+    items = tuple(intervals)
+    for lo, hi in items:
+        if lo > hi:
+            raise ValueError('invalid coverage interval: start after end')
+    return items
 
 
 def gaps(start, end, intervals):
     cursor = start
     missing = []
-    for lo, hi in sorted(intervals):
+    for lo, hi in sorted(_validated(intervals)):
         if hi < cursor or lo > end:
             continue
         if lo > cursor:
@@ -26,16 +33,6 @@ def gaps(start, end, intervals):
 class Evidence:
     reusable: bool
     reason: str
-
-
-class CoverageEvidence(Protocol):
-    """Verifies reusable intervals. `calendar` lazily supplies source sessions.
-
-    It is a zero-argument callable returning the sessions of the assessed window,
-    so evidence that does not need a calendar never pays for one, and evidence
-    that does need it can reuse the calendar the bridge already stores.
-    """
-    def assess(self, dataset, request, rows, start, end, calendar=None) -> Evidence: ...
 
 
 class ConservativeEvidence:
@@ -55,14 +52,14 @@ class ConservativeEvidence:
 
 def covered(day, intervals):
     """Whether a continuously covered interval contains day."""
-    return any(lo <= day <= hi for lo, hi in intervals)
+    return any(lo <= day <= hi for lo, hi in _validated(intervals))
 
 
 def covered_suffix(end, intervals):
     """Earliest bound continuously covered through end, or None."""
     cursor = end
     found = False
-    for lo,hi in sorted(intervals, reverse=True):
+    for lo,hi in sorted(_validated(intervals), reverse=True):
         if lo > cursor or hi < cursor:
             continue
         found = True
