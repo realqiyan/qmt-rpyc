@@ -2,14 +2,14 @@
 
 通过固定的 Python 模型和操作连接完整 QMT（BigQMT）。Windows 服务端通过完整 QMT 内置策略桥与同机命名管道提供行情、资料与股票交易能力；客户端支持 Linux、macOS 和 Windows。
 
-当前源码版本 **0.10.1**。建议客户端与服务端安装同一份构建；连接时按契约版本和指纹检查兼容性。
+当前源码版本 **0.10.2**。建议客户端与服务端安装同一份构建；连接时按契约版本和指纹检查兼容性。
 [English](README.en.md) · [架构](docs/design/architecture.md) · [完整接口及字段](docs/api/contract.md)
 
 ## 安装与启动
 
 客户端与 Windows 外部服务端均支持 Python 3.9+（Windows 服务端使用 64 位 Python 3.9+），无需安装外部 `xtquant`、`numpy`、`pandas` 或 `psutil`。完整 QMT 内置策略由服务端生成，保持 GBK 编码并兼容 QMT 内置 Python 3.6。
 
-客户端可直接安装：`python -m pip install "qmt-rpyc==0.10.1"`，然后使用 `qmt-rpyc-client init --profile office` 配置连接。
+客户端可直接安装：`python -m pip install "qmt-rpyc==0.10.2"`，然后使用 `qmt-rpyc-client init --profile office` 配置连接。
 
 ```bash
 # 源码安装客户端
@@ -27,7 +27,7 @@ scripts\setup.bat
 
 源码脚本创建 `.venv` 并使用仓库 `.env`。服务端 `start` 默认在当前用户下后台运行；调试使用 `start --foreground`。一个 Python 环境管理一个服务实例，多实例使用不同虚拟环境。
 
-Windows 首次安装运行 `install-server.bat`。同目录唯一 wheel 优先，否则安装脚本固定的版本（当前 0.10.1；rc 版本从 TestPyPI 获取，正式版本从 PyPI 获取）。安装器仅用于首次安装，将包安装到 `%LOCALAPPDATA%\qmt-rpyc\venv`，保留已有配置，输出后续命令。已安装环境使用以下入口，不再重复运行安装器：
+Windows 首次安装运行 `install-server.bat`。同目录唯一 wheel 优先，否则安装脚本固定的版本（当前 0.10.2；rc 版本从 TestPyPI 获取，正式版本从 PyPI 获取）。安装器仅用于首次安装，将包安装到 `%LOCALAPPDATA%\qmt-rpyc\venv`，保留已有配置，输出后续命令。已安装环境使用以下入口，不再重复运行安装器：
 
 ```bat
 "%LOCALAPPDATA%\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe" start
@@ -46,7 +46,7 @@ Windows 首次安装运行 `install-server.bat`。同目录唯一 wheel 优先�
 qmt-rpyc-client update
 qmt-rpyc-server update
 qmt-rpyc-server update --pre
-qmt-rpyc-server update --version 0.10.1
+qmt-rpyc-server update --version 0.10.2
 ```
 
 默认升级到官方 PyPI 最新稳定版；`--pre` 或明确指定预发布版本时，从官方 TestPyPI 获取目标包，第三方依赖始终从官方 PyPI 获取。允许指定旧版本降级，不因旧版本缺少后台管理能力而拒绝。默认不会降级，版本无变化时不停止服务。editable 源码安装应通过 Git 更新，`update` 会拒绝覆盖它。
@@ -75,7 +75,7 @@ Windows 为释放运行中的 CLI 可执行文件，命令先返回 `scheduled` 
 安装 `.[dev]` 后可用 `python -m build` 构建 wheel/sdist，在两端安装同一个 wheel；该命令不生成 Windows ZIP。ZIP 由发布工作流组装。正式版发布到 PyPI，首次安装服务端：
 
 ```bat
-py -3 -m pip install --index-url https://pypi.org/simple "qmt-rpyc[server]==0.10.1"
+py -3 -m pip install --index-url https://pypi.org/simple "qmt-rpyc[server]==0.10.2"
 ```
 
 ## 完整 QMT 策略部署

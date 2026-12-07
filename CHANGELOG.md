@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-08
+
+- Public contract and BigQMT bridge compatibility identifiers remain 10.
+- Compile and cache strict transport codec decoders and in-memory validators
+  (`codec_primitives.py`, `codec_decoder.py`, `codec_validator.py`), avoiding
+  redundant encode/decode round-trips in persistent storage reads and writes.
+- Add SQLite connection pooling, batched `read_many` lookups, `executemany`
+  writes, and protection of verified reusable coverage ranges from non-reusable
+  observation overwrites in `storage/repository.py`.
+- Optimize local adjustment derivation in `storage/adjustment.py` using
+  binary-search event lookup with finite-price validation, reject inverted
+  coverage intervals in `storage/coverage.py`, and guard `midnight(date.min)`
+  against UTC range underflow.
+- Harden BigQMT bridge queue shutdown replies (`STOPPED`), timeout and
+  `expires_at` overflow validation, ping invalidation generation checks, and
+  `winpipe` `OverflowError` handling; remove the unused singular `index_weight`
+  bridge operation and deduplicate option conversion helpers.
+- Split persistent storage tests by topic and add property-based, invariant,
+  concurrency, and performance bit-identity regression coverage.
+
 ## [0.10.1] - 2026-12-06
 
 - Public contract and BigQMT bridge compatibility identifiers remain 10.
