@@ -493,7 +493,7 @@ current console. Global options must appear before COMMAND. Run
         "--config",
         help=(
             "server config.env path; must appear before COMMAND "
-            "(default: platform application-data directory)"
+            "(default: see 'config-path')"
         ),
     )
     parser.add_argument(
@@ -510,10 +510,10 @@ current console. Global options must appear before COMMAND. Run
 
     init = sub.add_parser(
         "init",
-        help="run the server configuration guide",
+        help="create or update server config.env",
         description=(
-            "Create or update config.env. The guide can import .env from the "
-            "current directory and generate or accept a shared authentication key."
+            "Create or update config.env, optionally importing an existing "
+            ".env file and generating or setting QMT_RPYC_AUTH_KEY."
         ),
         epilog="""Examples:
   qmt-rpyc-server init
@@ -530,8 +530,8 @@ current console. Global options must appear before COMMAND. Run
         choices=tuple(ADAPTERS),
         help="persist the QMT adapter selection",
     )
-    init.add_argument("--host", help="server listen address")
-    init.add_argument("--port", type=int, help="server listen port")
+    init.add_argument("--host", help="server listen address (default: existing, detected private IPv4, or 127.0.0.1)")
+    init.add_argument("--port", type=int, help="server listen port (default: existing or 18812)")
     init.add_argument(
         "--account",
         help="optional account ID metadata",
@@ -539,7 +539,7 @@ current console. Global options must appear before COMMAND. Run
     init.add_argument(
         "--yes",
         action="store_true",
-        help="accept safe defaults and detected configuration",
+        help="confirm importing an existing .env without prompting",
     )
     init.add_argument(
         "--non-interactive",
@@ -550,7 +550,7 @@ current console. Global options must appear before COMMAND. Run
 
     check = sub.add_parser(
         "check",
-        help="run server configuration and QMT bridge connection checks",
+        help="validate configuration, BigQMT pipe, and listen port",
         description=(
             "Validate config.env, Python, the local BigQMT strategy pipe, "
             "and availability of the listen address."
@@ -582,14 +582,28 @@ For console debugging: qmt-rpyc-server start --foreground""",
     )
     start.add_argument("--foreground", action="store_true", help="run in the current console")
     start.set_defaults(func=_cmd_start)
-    for name, handler in (("stop", _cmd_stop), ("restart", _cmd_restart)):
-        child = sub.add_parser(name, help=name + " the local server",
-                               description=name.capitalize() + " the local server after draining requests.")
-        child.add_argument("--timeout", type=float, default=60, help="drain timeout in seconds (default: 60)")
-        child.set_defaults(func=handler)
+    stop = sub.add_parser(
+        "stop",
+        help="drain requests and stop the local server",
+        description="Stop the local server after draining in-flight requests.",
+    )
+    stop.add_argument("--timeout", type=float, default=60, help="drain timeout in seconds (default: 60)")
+    stop.set_defaults(func=_cmd_stop)
+
+    restart = sub.add_parser(
+        "restart",
+        help="drain and restart the local server",
+        description=(
+            "Drain and restart the local server, reusing the running instance's "
+            "config (unless --config is given) and non-secret overrides."
+        ),
+    )
+    restart.add_argument("--timeout", type=float, default=60, help="drain timeout in seconds (default: 60)")
+    restart.set_defaults(func=_cmd_restart)
+
     status = sub.add_parser(
         "status",
-        help="query the health of a running local server",
+        help="show local server process state and live health",
         description=(
             "Report local process state even when RPC is unavailable, "
             "and include live health when available."
@@ -610,7 +624,7 @@ For console debugging: qmt-rpyc-server start --foreground""",
     update = sub.add_parser(
         "update", help="upgrade this local environment without starting the server",
         description="Drain and stop the local server, install and verify the target package, then print next steps.",
-        epilog="Examples:\n  qmt-rpyc-server update\n  qmt-rpyc-server update --pre\n  qmt-rpyc-server update --version 0.9.0",
+        epilog="Examples:\n  qmt-rpyc-server update\n  qmt-rpyc-server update --pre\n  qmt-rpyc-server update --version 0.10.0",
     )
     from qmt_rpyc.cli.update import add_arguments
     add_arguments(update)
@@ -641,7 +655,7 @@ For console debugging: qmt-rpyc-server start --foreground""",
 
     firewall = sub.add_parser(
         "firewall",
-        help="manage the explicit Windows private-network firewall rule",
+        help="manage the Windows private-network firewall rule",
         description=(
             "Add or remove the qmt-rpyc inbound TCP rule for Windows private "
             "networks. Administrator privileges are normally required."
@@ -672,9 +686,14 @@ For console debugging: qmt-rpyc-server start --foreground""",
 
     qmt = sub.add_parser(
         "qmt", help="generate artifacts for full QMT",
-        description="Generate the standalone BigQMT bridge strategy without SDK or RPC access.",
+        description="Generate the standalone BigQMT bridge strategy without running QMT or RPC.",
     )
-    qmt_sub = qmt.add_subparsers(dest="qmt_command", required=True, metavar="COMMAND")
+    qmt_sub = qmt.add_subparsers(
+        dest="qmt_command",
+        required=True,
+        title="qmt commands",
+        metavar="COMMAND",
+    )
     generate = qmt_sub.add_parser(
         "generate", help="write the BigQMT bridge strategy",
         description="Write a GBK-encoded Python 3.6 strategy using the configured local pipe name.",

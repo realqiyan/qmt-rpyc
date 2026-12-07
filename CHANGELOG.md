@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-08
+
+- Public contract and BigQMT bridge compatibility identifiers remain 10.
+- Add detailed descriptions, argument help text, examples, and exit-code
+  guidance across all `qmt-rpyc-client` and `qmt-rpyc-server` CLI commands;
+  hide unused connection flags in `qmt-rpyc-client api --help` while preserving
+  CLI compatibility, and clean up legacy SDK/Trader wording in contract
+  documentation.
+- Update and streamline `README.md` and `README.en.md`, fixing stale
+  compatibility-identifier references and delegating deep design details to
+  `docs/`.
+- Preserve FIFO insertion order when pruning completed or failed download tasks
+  with identical timestamps.
+
 ## [0.10.2] - 2026-12-08
 
 - Public contract and BigQMT bridge compatibility identifiers remain 10.

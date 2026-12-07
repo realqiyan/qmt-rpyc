@@ -335,10 +335,13 @@ def test_q6_is_connection_unavailable_exact_classification():
     categories = ("NOT_CONNECTED", "SOURCE_ERROR", "API_UNAVAILABLE", "INVALID_ARGUMENTS", "INTERNAL_ERROR")
     conn_subclasses = (ConnectionError, BrokenPipeError, ConnectionResetError, ConnectionRefusedError)
 
+    class _PlainOSError(OSError):
+        """OSError subclass that bypasses errno-based platform subclass dispatch."""
+
     # Explicit boundary checks for every unavailable errno + neighbors.
     for errno_val in (0, 1, 2, 3, 5, 13, 108, 109, 110, 230, 231, 232, 233, 234):
         err = ProviderError("NOT_CONNECTED", "op", "msg")
-        err.__cause__ = OSError(errno_val, "os")
+        err.__cause__ = _PlainOSError(errno_val, "os")
         assert _is_connection_unavailable(err) is (errno_val in unavailable_errnos)
 
     for _ in range(200):
@@ -349,10 +352,10 @@ def test_q6_is_connection_unavailable_exact_classification():
         elif cause_kind == "conn":
             cause = rng.choice(conn_subclasses)("conn lost")
         elif cause_kind == "os_known":
-            cause = OSError(rng.choice(sorted(unavailable_errnos)), "pipe")
+            cause = _PlainOSError(rng.choice(sorted(unavailable_errnos)), "pipe")
         elif cause_kind == "os_other":
             eno = rng.choice([1, 5, 13, 22, 32, 50, 99, 500, 10054])
-            cause = OSError(eno, "other")
+            cause = _PlainOSError(eno, "other")
         elif cause_kind == "value":
             cause = ValueError("protocol mismatch")
         else:

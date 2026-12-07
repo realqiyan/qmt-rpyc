@@ -149,7 +149,8 @@ class DownloadTaskManager:
         excess = len(self._tasks) - self._max_completed
         if not terminal:
             return
-        terminal.sort()
+        # Stable sorting preserves insertion order when timestamps match.
+        terminal.sort(key=lambda entry: entry[0])
         for _, tid in terminal[:excess]:
             self._tasks.pop(tid, None)
 

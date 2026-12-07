@@ -1,4 +1,5 @@
 """CLI exercises the same typed contract as the Python client."""
+import argparse
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -86,3 +87,53 @@ def test_profile_initialization_store_plaintext_requires_key(monkeypatch, capsys
     monkeypatch.setattr(cli, 'load_profiles', lambda: {})
     assert cli.main(['init', '--non-interactive', '--store-plaintext']) == cli.EXIT_USAGE
     assert 'QMT_RPYC_AUTH_KEY' in capsys.readouterr().err
+
+
+def _assert_all_commands_and_arguments_described(parser):
+    assert parser.description
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            visible_help = {
+                choice.dest: choice.help for choice in action._choices_actions
+            }
+            for name, child in action.choices.items():
+                assert visible_help.get(name), f'missing help for subcommand {name}'
+                _assert_all_commands_and_arguments_described(child)
+        elif action.help is not argparse.SUPPRESS:
+            assert action.help, f'missing help for argument {action.dest} in {parser.prog}'
+
+
+def test_all_client_command_levels_and_arguments_have_help():
+    _assert_all_commands_and_arguments_described(cli.build_parser())
+
+
+def test_all_server_command_levels_and_arguments_have_help():
+    from qmt_rpyc.cli import server as server_cli
+
+    _assert_all_commands_and_arguments_described(server_cli.build_parser())
+
+
+def test_api_help_hides_unused_connection_flags_but_accepts_profile(monkeypatch, capsys):
+    parser = cli.build_parser()
+    api_parser = next(
+        a.choices['api'] for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+    )
+    help_text = api_parser.format_help()
+    for hidden_flag in ('--profile', '--host', '--port', '--timeout'):
+        assert hidden_flag not in help_text
+    monkeypatch.setattr(cli, '_connect', lambda args: pytest.fail('network call'))
+    assert cli.main(['api', '--profile', 'default', 'list', 'options', '--json']) == 0
+    assert 'options.get_option_chain' in json.loads(capsys.readouterr().out)
+
+
+def test_debug_call_help_hides_legacy_trader_confirmation_flag():
+    parser = cli.build_parser()
+    debug_parser = next(
+        a.choices['debug'] for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+    )
+    debug_call_parser = next(
+        a.choices['call'] for a in debug_parser._actions if isinstance(a, argparse._SubParsersAction)
+    )
+    help_text = debug_call_parser.format_help()
+    assert '--confirm-trading' not in help_text
+    assert 'trader.*' not in help_text

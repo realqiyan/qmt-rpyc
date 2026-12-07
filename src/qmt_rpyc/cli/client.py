@@ -90,7 +90,7 @@ def _cmd_init(args):
     )
     next_steps = [
         "qmt-rpyc-client check --profile {}".format(profile),
-        "qmt-rpyc-client api --profile {} list market".format(profile),
+        "qmt-rpyc-client api list market",
     ]
     if not store_plaintext:
         next_steps.insert(0, "export QMT_RPYC_AUTH_KEY='<server-auth-key>'")
@@ -131,25 +131,26 @@ def _cmd_profile(args):
         _emit({"status": "deleted", "profile": args.name}, args.compact)
 
 
-def _add_connection_options(parser):
+def _add_connection_options(parser, *, suppress_connection=False):
+    hidden = argparse.SUPPRESS if suppress_connection else None
     parser.add_argument(
         "--profile",
         default=DEFAULT_PROFILE,
-        help="client profile to use (default: %(default)s)",
+        help=hidden or "saved profile to use (default: %(default)s)",
     )
     parser.add_argument(
         "--host",
-        help="temporarily override the profile's server host",
+        help=hidden or "override the profile's server host for this call",
     )
     parser.add_argument(
         "--port",
         type=int,
-        help="temporarily override the profile's server port",
+        help=hidden or "override the profile's server port for this call",
     )
     parser.add_argument(
         "--timeout",
         type=float,
-        help="temporarily override the RPC timeout in seconds",
+        help=hidden or "override the RPC timeout in seconds for this call",
     )
     parser.add_argument(
         "--compact",
@@ -252,78 +253,263 @@ def _cmd_update(args):
 
 
 def build_parser():
-    parser = ArgumentParser(prog='qmt-rpyc-client', description='Inspect and invoke the typed QMT operation contract.')
+    parser = ArgumentParser(
+        prog='qmt-rpyc-client',
+        description='Configure client profiles, inspect the local API contract, and invoke qmt-rpyc operations.',
+        epilog="""Quick start:
+  qmt-rpyc-client init --host 192.168.1.20
+  export QMT_RPYC_AUTH_KEY='<server-auth-key>'
+  qmt-rpyc-client check
+  qmt-rpyc-client api list
+  qmt-rpyc-client call market.get_ticks --payload '{"codes":["510050.SH"]}'
+
+Exit codes: 0 ok, 2 usage/input error, 3 trading confirmation required,
+4 connection/auth error, 5 remote operation error.
+Run 'qmt-rpyc-client COMMAND --help' for command-specific options.""",
+    )
     add_version_argument(parser)
-    sub = parser.add_subparsers(dest='command', required=True)
+    sub = parser.add_subparsers(
+        dest='command',
+        required=True,
+        title='commands',
+        metavar='COMMAND',
+    )
+
     from qmt_rpyc.cli.update import add_arguments
-    update = sub.add_parser('update', help='upgrade this local Python environment')
+    update = sub.add_parser(
+        'update',
+        help='upgrade qmt-rpyc in this Python environment',
+        description=(
+            'Install and verify a qmt-rpyc release in the current Python environment. '
+            'Rejects editable installs; drains and stops a running local server without restarting it.'
+        ),
+        epilog="""Examples:
+  qmt-rpyc-client update
+  qmt-rpyc-client update --pre
+  qmt-rpyc-client update --version 0.10.0""",
+    )
     add_arguments(update)
-    update.add_argument('--compact', action='store_true')
+    update.add_argument('--compact', action='store_true', help='emit compact single-line JSON')
     update.set_defaults(func=_cmd_update)
-    init = sub.add_parser('init', help='save a connection profile')
-    _add_connection_options(init)
-    for flag in ('ca-certs', 'certfile', 'keyfile'):
-        init.add_argument('--' + flag)
+
+    init = sub.add_parser(
+        'init',
+        help='create or update a connection profile',
+        description=(
+            'Save server connection settings to a named profile in client.toml. '
+            'By default, QMT_RPYC_AUTH_KEY is read from the environment at runtime.'
+        ),
+        epilog="""Examples:
+  qmt-rpyc-client init
+  qmt-rpyc-client init --profile prod --host 192.168.1.20 --port 18812 --non-interactive""",
+    )
+    init.add_argument(
+        '--profile',
+        default=DEFAULT_PROFILE,
+        help='profile name to create or update (default: %(default)s)',
+    )
+    init.add_argument('--host', help='server host to save (default: existing or 127.0.0.1)')
+    init.add_argument('--port', type=int, help='server port to save (default: existing or 18812)')
+    init.add_argument('--timeout', type=float, help='RPC timeout in seconds to save (default: existing or 30)')
+    init.add_argument('--ca-certs', help='CA certificate path for verifying the server over TLS')
+    init.add_argument('--certfile', help='client certificate path for mTLS')
+    init.add_argument('--keyfile', help='client private key path for mTLS')
     init.add_argument(
         '--store-plaintext',
         action='store_true',
-        help='store auth_key in the 0600 client config file instead of reading QMT_RPYC_AUTH_KEY at runtime',
+        help='save auth_key in client.toml (0600) instead of reading QMT_RPYC_AUTH_KEY at runtime',
     )
     init.add_argument(
         '--non-interactive',
         action='store_true',
         help='do not prompt for missing values',
     )
+    init.add_argument('--compact', action='store_true', help='emit compact single-line JSON')
     init.set_defaults(func=_cmd_init)
-    profile = sub.add_parser('profile', help='manage saved profiles')
-    profile.add_argument('--compact', action='store_true')
-    profiles = profile.add_subparsers(dest='profile_command', required=True)
-    profiles.add_parser('list')
-    show = profiles.add_parser('show'); show.add_argument('name')
-    delete = profiles.add_parser('delete'); delete.add_argument('name'); delete.add_argument('--yes', action='store_true')
+
+    profile = sub.add_parser(
+        'profile',
+        help='list, inspect, or delete saved profiles',
+        description='Manage saved connection profiles in client.toml. Place --compact before COMMAND.',
+    )
+    profile.add_argument('--compact', action='store_true', help='emit compact single-line JSON; must appear before COMMAND')
+    profiles = profile.add_subparsers(
+        dest='profile_command',
+        required=True,
+        title='profile commands',
+        metavar='COMMAND',
+    )
+    profiles.add_parser(
+        'list',
+        help='list saved profile names',
+        description='List all saved profile names in sorted order.',
+    )
+    show = profiles.add_parser(
+        'show',
+        help='show a saved profile (auth_key masked)',
+        description='Print a saved profile with auth_key masked.',
+    )
+    show.add_argument('name', help='profile name to display')
+    delete = profiles.add_parser(
+        'delete',
+        help='delete a saved profile',
+        description='Delete a saved profile from client.toml.',
+    )
+    delete.add_argument('name', help='profile name to delete')
+    delete.add_argument('--yes', action='store_true', help='delete without asking for confirmation')
     profile.set_defaults(func=_cmd_profile)
-    for command, handler in [('check', _cmd_check), ('self-test', _cmd_self_test)]:
-        child = sub.add_parser(command)
-        _add_connection_options(child)
-        child.set_defaults(func=handler)
-    api = sub.add_parser('api', help='inspect local contract definitions without connecting')
-    _add_connection_options(api)
+
+    check = sub.add_parser(
+        'check',
+        help='verify server connectivity, health, and capabilities',
+        description='Connect to the server and print live health and adapter capabilities. Exits 4 if QMT is disconnected.',
+    )
+    _add_connection_options(check)
+    check.set_defaults(func=_cmd_check)
+
+    self_test = sub.add_parser(
+        'self-test',
+        help='run read-only probes against the server',
+        description='Probe read-only typed operations on the server; unavailable capabilities are skipped. Exits 5 if any probe fails.',
+    )
+    _add_connection_options(self_test)
+    self_test.set_defaults(func=_cmd_self_test)
+
+    api = sub.add_parser(
+        'api',
+        help='inspect the local operation contract offline',
+        description='List operations or inspect request, response, and error schemas locally without connecting to a server.',
+        epilog="""Examples:
+  qmt-rpyc-client api list
+  qmt-rpyc-client api list market
+  qmt-rpyc-client api describe market.get_daily_bars
+  qmt-rpyc-client api describe market.get_daily_bars --json""",
+    )
+    _add_connection_options(api, suppress_connection=True)
     api.add_argument('--json', action='store_true', help='emit documented JSON instead of readable text')
-    apis = api.add_subparsers(dest='api_command', required=True)
-    listing = apis.add_parser('list'); listing.add_argument('group', nargs='?')
-    describe = apis.add_parser('describe'); describe.add_argument('operation')
+    apis = api.add_subparsers(
+        dest='api_command',
+        required=True,
+        title='api commands',
+        metavar='COMMAND',
+    )
+    listing = apis.add_parser(
+        'list',
+        help='list available operations',
+        description='List all public operations, or only those in a given group.',
+    )
+    listing.add_argument('group', nargs='?', help='optional group filter (e.g. market, options, trading)')
+    describe = apis.add_parser(
+        'describe',
+        help='describe one operation schema and field meanings',
+        description='Show request fields, defaults, return types, and error schema for one operation.',
+    )
+    describe.add_argument('operation', help='full operation name (e.g. market.get_ticks)')
     for child in (listing, describe):
         child.add_argument('--json', action='store_true', default=argparse.SUPPRESS, help='emit documented JSON')
-        child.add_argument('--compact', action='store_true', default=argparse.SUPPRESS, help='emit compact JSON')
+        child.add_argument('--compact', action='store_true', default=argparse.SUPPRESS, help='emit compact single-line JSON')
     api.set_defaults(func=_cmd_api)
-    call = sub.add_parser('call', help='invoke an operation with a typed JSON payload')
+
+    call = sub.add_parser(
+        'call',
+        help='invoke a contract operation with a JSON payload',
+        description=(
+            'Validate a JSON payload locally against the operation schema and invoke it on the server. '
+            'Use \'api describe OPERATION\' to inspect required fields.'
+        ),
+        epilog="""Examples:
+  qmt-rpyc-client call market.get_ticks --payload '{"codes":["510050.SH"]}'
+  qmt-rpyc-client call --request request.json
+  echo '{"operation":"system.get_health","payload":{}}' | qmt-rpyc-client call --request -""",
+    )
     _add_connection_options(call)
-    call.add_argument('operation', nargs='?')
-    call.add_argument('--payload', default='{}')
-    call.add_argument('--request', help='JSON file with operation and payload; - reads stdin')
-    call.add_argument('--confirm-trading', action='store_true')
+    call.add_argument('operation', nargs='?', help='full operation name (omit when using --request)')
+    call.add_argument('--payload', default='{}', help='JSON object of request fields (default: {})')
+    call.add_argument('--request', help='path to JSON file with {"operation", "payload"}; use - for stdin')
+    call.add_argument(
+        '--confirm-trading',
+        action='store_true',
+        help='confirm live trading mutations (trading.submit_order, trading.cancel_order); otherwise exits 3',
+    )
     call.set_defaults(func=_cmd_call)
-    download = sub.add_parser('download', help='start, inspect or wait for a download')
+
+    download = sub.add_parser(
+        'download',
+        help='start, inspect, or wait for a server download task',
+        description=(
+            'Manage asynchronous server-side data downloads. '
+            'Connection options (--profile, --host, --port, --timeout, --compact) must appear before COMMAND.'
+        ),
+        epilog="""Examples:
+  qmt-rpyc-client download start history --payload '{"code":"510050.SH","period":"1d"}'
+  qmt-rpyc-client download status TASK_ID
+  qmt-rpyc-client download wait TASK_ID --wait-timeout 120""",
+    )
     _add_connection_options(download)
-    commands = download.add_subparsers(dest='download_command', required=True)
-    start = commands.add_parser('start')
-    start.add_argument('kind', choices=('history', 'financials', 'index_weights'))
-    start.add_argument('--payload', default='{}')
-    status = commands.add_parser('status'); status.add_argument('task_id')
-    wait = commands.add_parser('wait'); wait.add_argument('task_id')
-    wait.add_argument('--wait-timeout', type=float, default=300)
-    wait.add_argument('--interval', type=float, default=.5)
+    commands = download.add_subparsers(
+        dest='download_command',
+        required=True,
+        title='download commands',
+        metavar='COMMAND',
+    )
+    start = commands.add_parser(
+        'start',
+        help='start a download task and print its task reference',
+        description='Start a history, financials, or index_weights download. Inspect payload fields with \'api describe downloads.start_<kind>\'.',
+    )
+    start.add_argument('kind', choices=('history', 'financials', 'index_weights'), help='download task kind')
+    start.add_argument('--payload', default='{}', help='JSON payload for downloads.start_<kind> (default: {})')
+    status = commands.add_parser(
+        'status',
+        help='check the current status of a download task',
+        description='Fetch the current status and progress of a download task. Exits 5 if the task failed.',
+    )
+    status.add_argument('task_id', help='task ID returned by download start')
+    wait = commands.add_parser(
+        'wait',
+        help='poll a download task until it finishes',
+        description='Poll a download task until it completes or fails. Exits 5 if the task fails.',
+    )
+    wait.add_argument('task_id', help='task ID returned by download start')
+    wait.add_argument('--wait-timeout', type=float, default=300, help='maximum seconds to wait (default: 300)')
+    wait.add_argument('--interval', type=float, default=.5, help='polling interval in seconds (default: 0.5)')
     download.set_defaults(func=_cmd_download, confirm_trading=False)
-    debug = sub.add_parser('debug', help='inspect or call the raw SDK (server opt-in required)')
+
+    debug = sub.add_parser(
+        'debug',
+        help='run BigQMT diagnostics (requires server QMT_RPYC_DEBUG=1)',
+        description=(
+            'Inspect or invoke allowlisted read-only BigQMT strategy diagnostics and bridge helpers. '
+            'Requires QMT_RPYC_DEBUG=1 on the server. Connection options (--profile, --host, --port, --timeout, --compact) must appear before COMMAND.'
+        ),
+        epilog="""Examples:
+  qmt-rpyc-client debug describe
+  qmt-rpyc-client debug describe bridge.health
+  qmt-rpyc-client debug call bridge.health
+  qmt-rpyc-client debug call context.get_full_tick --args '[["510050.SH"]]'""",
+    )
     _add_connection_options(debug)
-    debug_sub = debug.add_subparsers(dest='debug_command', required=True)
-    describe = debug_sub.add_parser('describe', help='inspect deployed signatures or constants')
-    describe.add_argument('target', nargs='?', help='omit to inspect all SDK surfaces')
-    raw = debug_sub.add_parser('call', help='forward a bridge debug call once, without contract projection')
-    raw.add_argument('target', help='BigQMT debug target (e.g. context.NAME or bridge.NAME)')
-    raw.add_argument('--args', default='[]', help='JSON positional arguments')
-    raw.add_argument('--kwargs', default='{}', help='JSON keyword arguments')
-    raw.add_argument('--confirm-trading', action='store_true')
+    debug_sub = debug.add_subparsers(
+        dest='debug_command',
+        required=True,
+        title='debug commands',
+        metavar='COMMAND',
+    )
+    describe = debug_sub.add_parser(
+        'describe',
+        help='list diagnostic targets or inspect one target signature',
+        description='List available strategy/bridge targets and the read-only allowlist, or inspect one target.',
+    )
+    describe.add_argument('target', nargs='?', help='target name (context.NAME, global.NAME, or bridge.NAME); omit to list all')
+    raw = debug_sub.add_parser(
+        'call',
+        help='invoke an allowlisted diagnostic target once',
+        description='Call an allowlisted read-only BigQMT strategy diagnostic or bridge helper once without automatic retry.',
+    )
+    raw.add_argument('target', help='diagnostic target (context.NAME, global.NAME, or bridge.NAME)')
+    raw.add_argument('--args', default='[]', help='JSON array of positional arguments (default: [])')
+    raw.add_argument('--kwargs', default='{}', help='JSON object of keyword arguments (default: {})')
+    raw.add_argument('--confirm-trading', action='store_true', help=argparse.SUPPRESS)
     debug.set_defaults(func=_cmd_debug)
     return parser
 
