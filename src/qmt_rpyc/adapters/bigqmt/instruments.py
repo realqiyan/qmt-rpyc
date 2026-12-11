@@ -13,6 +13,24 @@ from .options import OptionsAdapter
 
 logger = logging.getLogger(__name__)
 
+# Field names observed in get_instrumentdetail's all-null response for a missing code.
+_NULL_INSTRUMENT_FIELDS = frozenset((
+    'CreateDate', 'DownStopPrice', 'ExchangeCode', 'ExchangeID', 'ExpireDate',
+    'FloatVolume', 'FloatVolumn', 'HSGTFlag', 'InstrumentID', 'InstrumentName',
+    'InstrumentStatus', 'IsRecent', 'IsTrading', 'LastVolume', 'LongMarginRatio',
+    'MainContract', 'OpenDate', 'PreClose', 'PriceTick', 'ProductID', 'ProductName',
+    'RzrkCode', 'SettlementPrice', 'ShortMarginRatio', 'TotalVolume', 'TotalVolumn',
+    'TradingDay', 'UniCode', 'UpStopPrice', 'VolumeMultiple',
+))
+
+
+def _missing_instrument(row: object) -> bool:
+    if row is None or row == {}:
+        return True
+    return (isinstance(row, Mapping) and row.get('InstrumentID') is None
+            and _NULL_INSTRUMENT_FIELDS.issubset(row)
+            and all(value is None for value in row.values()))
+
 
 class InstrumentReader(Protocol):
     def get_instrument_detail(self, code: str) -> Optional[Mapping]: ...
@@ -78,7 +96,7 @@ class InstrumentsAdapter:
                 row = v.read(self.reader.get_instrument_detail, code)
                 option = None
                 option_failed = False
-            if row is None or row == {}:
+            if _missing_instrument(row):
                 return None
             v.identity(code, row)
             if option_failed:
@@ -103,7 +121,7 @@ class InstrumentsAdapter:
     def get_trading_reference(self, request: CodesRequest) -> BatchResult[TradingReference]:
         def one(code):
             row = v.read(self.reader.get_instrument_detail, code)
-            if row is None or row == {}:
+            if _missing_instrument(row):
                 return None
             v.identity(code, row)
             names = {'source_is_trading': 'IsTrading', 'previous_close': 'PreClose',

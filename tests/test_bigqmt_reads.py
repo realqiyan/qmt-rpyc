@@ -8,7 +8,7 @@ from qmt_rpyc.adapters.bigqmt.market import MarketAdapter, TICK_FIELDS
 from qmt_rpyc.adapters.bigqmt.instruments import InstrumentsAdapter
 from qmt_rpyc.adapters.bigqmt.reference import ReferenceAdapter
 from qmt_rpyc.adapters.errors import ProviderError
-from qmt_rpyc.contracts.common import CodesRequest
+from qmt_rpyc.contracts.common import CachedCodesRequest, CodesRequest
 from qmt_rpyc.contracts.market import DailyBarsQuery, MarketTicksRequest, TradingDatesRequest
 from qmt_rpyc.contracts.reference import DividendQuery, IndexWeightsRequest
 
@@ -110,6 +110,31 @@ def test_instruments_keep_placeholder_and_supplement_option_delivery():
     reference = InstrumentsAdapter(reader).get_trading_reference(CodesRequest(('000001.SZ',)))
     assert reference.require_all()['000001.SZ'].source_is_trading is None
     assert reference.require_all()['000001.SZ'].settlement_price is None
+
+
+def test_instrument_reads_distinguish_native_null_record_from_invalid_source():
+    # get_instrumentdetail returns a full row of nulls for an unknown code.
+    blank = dict.fromkeys((
+        'CreateDate', 'DownStopPrice', 'ExchangeCode', 'ExchangeID', 'ExpireDate',
+        'FloatVolume', 'FloatVolumn', 'HSGTFlag', 'InstrumentID', 'InstrumentName',
+        'InstrumentStatus', 'IsRecent', 'IsTrading', 'LastVolume', 'LongMarginRatio',
+        'MainContract', 'OpenDate', 'PreClose', 'PriceTick', 'ProductID', 'ProductName',
+        'RzrkCode', 'SettlementPrice', 'ShortMarginRatio', 'TotalVolume', 'TotalVolumn',
+        'TradingDay', 'UniCode', 'UpStopPrice', 'VolumeMultiple',
+    ))
+    rows = {
+        'INVALID.CODE': blank,
+        '599999.SH': blank,
+        '510050.SH': dict(blank, VolumeMultiple=0),
+        '510500.SH': {key: value for key, value in blank.items() if key != 'ProductName'},
+    }
+    adapter = InstrumentsAdapter(SimpleNamespace(get_instrument_detail=rows.__getitem__))
+    codes = tuple(rows)
+    for result in (adapter.get_details(CachedCodesRequest(codes)),
+                   adapter.get_trading_reference(CodesRequest(codes))):
+        assert [item.error.error_type for item in result.items] == [
+            'NOT_FOUND', 'NOT_FOUND', 'INVALID_RESULT', 'INVALID_RESULT',
+        ]
 
 
 def test_weights_preserve_percentage_and_zero():

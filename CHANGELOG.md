@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-12
+
+- Return the existing per-item error `NOT_FOUND` from `instruments.get_details`
+  and `instruments.get_trading_reference` when BigQMT returns its full all-null
+  record for an unknown code. Malformed records still go through validation.
+
 ## [0.10.3] - 2026-12-08
 
 - Public contract and BigQMT bridge compatibility identifiers remain 10.

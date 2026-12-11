@@ -2,7 +2,7 @@
 
 A typed Python bridge to full QMT (BigQMT). The Windows server connects to full QMT via a generated GBK Python 3.6 strategy over a local Windows named pipe; the client runs on Linux, macOS, and Windows.
 
-Current version: **0.10.3** (matching client, server, and strategy builds are recommended).
+Current version: **0.10.4** (matching client, server, and strategy builds are recommended).
 [中文](README.md) · [Architecture](docs/design/architecture.md) · [API Contract](docs/api/contract.md) · [Versioning](docs/versioning.md) · [Persistent Cache](docs/design/persistent-cache.md) · [Local Updates](docs/design/software-update.md) · [Security](SECURITY.md)
 
 ## Installation and configuration
@@ -12,7 +12,7 @@ Both client and Windows server require Python 3.9+ (64-bit Python 3.9+ on Window
 ### Client
 
 ```bash
-python -m pip install "qmt-rpyc==0.10.3"
+python -m pip install "qmt-rpyc==0.10.4"
 qmt-rpyc-client init --profile office --host <server-ip>
 export QMT_RPYC_AUTH_KEY='<server-auth-key>'
 qmt-rpyc-client check --profile office
@@ -22,13 +22,13 @@ Profiles store non-secret connection settings by default and read `QMT_RPYC_AUTH
 
 ### Windows server
 
-**First installation (recommended)**: Extract the full Windows Release ZIP and run `install-server.bat`. It prefers a single adjacent wheel, otherwise installs the pinned PyPI release `0.10.3` into `%LOCALAPPDATA%\qmt-rpyc\venv` and initializes configuration.
+**First installation (recommended)**: Extract the full Windows Release ZIP and run `install-server.bat`. It prefers a single adjacent wheel, otherwise installs the pinned PyPI release `0.10.4` into `%LOCALAPPDATA%\qmt-rpyc\venv` and initializes configuration.
 
 Alternatively, install from PyPI or a source checkout:
 
 ```bat
 REM Install from PyPI
-py -3 -m pip install "qmt-rpyc[server]==0.10.3"
+py -3 -m pip install "qmt-rpyc[server]==0.10.4"
 
 REM Editable source setup (creates .venv and uses repository .env)
 scripts\setup.bat
@@ -62,7 +62,7 @@ Copy the file into full QMT preserving **GBK encoding** and run it as a standalo
 ```bash
 qmt-rpyc-client update                    # Latest stable release on PyPI
 qmt-rpyc-server update --pre              # Prerelease from TestPyPI
-qmt-rpyc-server update --version 0.10.3   # Specific version (downgrades allowed)
+qmt-rpyc-server update --version 0.10.4   # Specific version (downgrades allowed)
 ```
 
 - Updates affect only the current local Python environment; editable installs must be updated via Git.
