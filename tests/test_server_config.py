@@ -137,3 +137,40 @@ def test_config_keeps_utf8_values_under_windows_code_pages(clean_env, tmp_path, 
     assert config.load_config(path)['log_dir'] == log_dir
     path.write_text('QMT_RPYC_HOST=first-value\n', encoding='utf-8-sig')
     assert config.load_config(path)['host'] == 'first-value'
+
+
+def test_windows_preserves_mixed_case_listener_and_tls_settings(clean_env, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, '_WINDOWS', True, raising=False)
+    path = tmp_path / "config.env"
+    path.write_text("qmt_rpyc_host=127.0.0.1\nQmt_Rpyc_Tls_Cert=server.pem\n"
+                    "qmt_rpyc_tls_KEY=server.key\n", encoding="utf-8")
+    monkeypatch.setenv("QMT_RPYC_AUTH_KEY", "synthetic")
+    cfg = config.load_config(path)
+    config.validate_config(cfg)
+    assert (cfg["host"], cfg["tls_certfile"], cfg["tls_keyfile"]) == ("127.0.0.1", "server.pem", "server.key")
+    monkeypatch.setenv("QMT_RPYC_HOST", "localhost")
+    assert config.load_config(path)["host"] == "localhost"
+    path.write_text("qmt_rpyc_host=127.0.0.1\nQMT_RPYC_HOST=0.0.0.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="QMT_RPYC_HOST"):
+        config.load_config(path)
+
+
+def test_runtime_expands_saved_overrides_with_environment_precedence(clean_env, tmp_path, monkeypatch):
+    path = tmp_path / "config.env"
+    path.write_text('QMT_SAVED_PORT=21000\nQMT_RPYC_PORT=${QMT_SAVED_PORT}\n', encoding='utf-8')
+    monkeypatch.delenv("QMT_SAVED_PORT", raising=False)
+    saved = {"QMT_SAVED_PORT": "21001"}
+    assert config.effective_values(path, saved)["QMT_RPYC_PORT"] == "21001"
+    monkeypatch.setenv("QMT_SAVED_PORT", "21002")
+    assert config.effective_values(path, saved)["QMT_RPYC_PORT"] == "21002"
+    assert config.read_env(path)["QMT_RPYC_PORT"] == "21000"
+
+
+def test_server_does_not_use_unexpanded_secrets_without_dotenv(clean_env, tmp_path, monkeypatch):
+    import sys
+    path = tmp_path / "config.env"
+    path.write_text('QMT_RPYC_AUTH_KEY=${SECRET_FOR_TEST}\n', encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "dotenv", None)
+    monkeypatch.setitem(sys.modules, "dotenv.main", None)
+    with pytest.raises(ModuleNotFoundError):
+        config.load_config(path)

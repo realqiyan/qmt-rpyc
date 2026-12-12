@@ -1,4 +1,5 @@
 """Server configuration shared by local commands and runtime startup."""
+from collections import ChainMap
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from qmt_rpyc.adapters.bigqmt.winpipe import DEFAULT_PIPE, pipe_path
 from qmt_rpyc.adapters.registry import DEFAULT_ADAPTER, select_adapter
 
 
+_WINDOWS = os.name == "nt"
 DEFAULT_PORT = 18812
 DEFAULT_WORKERS = 8
 
@@ -55,26 +57,39 @@ def valid_auth_key(value):
     return isinstance(value, str) and bool(value.strip()) and value != "your-secret-key-here"
 
 
-def read_env(path, *, override=True):
+def _settings(values):
+    if not _WINDOWS:
+        return values
+    # Windows treats environment variable names as case-insensitive. Never
+    # silently choose a listener or credential when two spellings conflict.
+    normalized = {}
+    for name, value in values.items():
+        key = name.upper()
+        if key in normalized and normalized[key] != value:
+            raise ValueError(f"Conflicting settings for {key}")
+        normalized[key] = value
+    return normalized
+
+
+def read_env(path, *, override=True, overrides=None):
     path = Path(path)
     if not path.exists():
         return {}
-    try:
-        from dotenv.main import DotEnv
+    # Require the server dependency when parsing a file. A simplified parser
+    # could silently turn an unexpanded variable reference into a literal key.
+    from dotenv.main import DotEnv
+    from dotenv.variables import parse_variables
 
-        # Runtime interpolation must prefer environment variables, just like
-        # load_dotenv(override=False), without exporting file contents.
-        parsed = DotEnv(str(path), encoding="utf-8-sig", override=override).dict()
-        return {key: value for key, value in parsed.items() if value is not None}
-    except ImportError:
-        values = {}
-        for line in path.read_text(encoding="utf-8-sig").splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            values[key.strip()] = value.strip().strip("\"'")
-        return values
+    parsed = {}
+    # dotenv expands in source order. The saved launch environment must also
+    # be visible during interpolation when status runs from another terminal.
+    external = ChainMap(os.environ, overrides or {})
+    context = ChainMap(parsed, external) if override else ChainMap(external, parsed)
+    for key, value in DotEnv(str(path), encoding="utf-8-sig").parse():
+        parsed[key] = None if value is None else "".join(
+            part.resolve(context) for part in parse_variables(value)
+        )
+    return _settings({key: value for key, value in parsed.items() if value is not None})
 
 
 def write_env(path, values):
@@ -129,10 +144,10 @@ def effective_values(path, overrides=None):
     for name in ("QMT_RPYC_AUTH_KEY", "QMT_RPYC_TLS_KEY", "QMT_RPYC_TLS_CERT", "QMT_RPYC_TLS_CA"):
         values[name] = None
     disabled = os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in {"1", "true", "t", "yes", "y"}
+    saved = _settings(overrides or {})
     if not disabled:
-        values.update(read_env(path, override=False))
-    if overrides:
-        values.update(overrides)
+        values.update(read_env(path, override=False, overrides=saved))
+    values.update(saved)
     values.update({key: value for key, value in os.environ.items() if key.startswith("QMT_")})
     return values
 

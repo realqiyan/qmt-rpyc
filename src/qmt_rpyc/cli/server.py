@@ -20,6 +20,7 @@ from qmt_rpyc.cli.common import (
 )
 from qmt_rpyc.server.config import (
     DEFAULT_PORT,
+    batch_workers,
     default_server_dir as server_dir,
     effective_values,
     read_env as _read_env,
@@ -205,6 +206,11 @@ def _validate_values(values):
             raise ValueError
     except ValueError:
         errors.append("QMT_RPYC_PORT must be between 1 and 65535")
+    if "QMT_BATCH_MAX_WORKERS" in values:
+        try:
+            batch_workers({"batch_workers": values["QMT_BATCH_MAX_WORKERS"]})
+        except ValueError as exc:
+            errors.append(str(exc))
     if bool(values.get("QMT_RPYC_TLS_KEY")) != bool(
             values.get("QMT_RPYC_TLS_CERT")):
         errors.append("TLS key and certificate must be configured together")

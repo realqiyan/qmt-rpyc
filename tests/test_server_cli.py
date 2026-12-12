@@ -302,3 +302,8 @@ def test_uninstall_windows_handles_unicode_user_path(tmp_path, monkeypatch, caps
     content = bat.read_text(encoding="utf-8")
     assert "chcp 65001 >nul" in content
     assert "用户目录" in content
+
+
+def test_check_rejects_invalid_runtime_batch_workers():
+    errors = cli._validate_values({"QMT_RPYC_AUTH_KEY": "synthetic", "QMT_BATCH_MAX_WORKERS": "0"})
+    assert any("QMT_BATCH_MAX_WORKERS" in message for message in errors)
