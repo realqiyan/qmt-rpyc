@@ -99,7 +99,7 @@ jobs:
         with:
           name: distributions
           path: dist
-      - name: Migrate an existing Python installation and exercise the stable launcher
+      - name: Prepare a previous Python installation and a local release ZIP
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -107,15 +107,58 @@ jobs:
           $root = Join-Path $env:LOCALAPPDATA 'qmt-rpyc'
           $old = Join-Path $env:LOCALAPPDATA 'Python311'
           $wheel = (Get-Item dist\*.whl).FullName
-          Copy-Item install-server.bat,verify-install.py dist
           python -m venv $old
           if ($LASTEXITCODE) { throw "venv creation failed" }
           & "$old\Scripts\python.exe" -m pip install "$wheel[server]"
           if ($LASTEXITCODE) { throw "legacy installation failed" }
           New-Item -ItemType Directory -Force $root | Out-Null
           Set-Content "$root\config.env" '# preserved' -Encoding utf8
-          & .\dist\install-server.bat --migrate "$old\Scripts\qmt-rpyc-server.exe"
-          if ($LASTEXITCODE) { throw "migration failed" }
+          $bundle = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\qmt-rpyc-windows"
+          Copy-Item install-server.bat,verify-install.py,$wheel $bundle.FullName
+          Compress-Archive -Path $bundle.FullName -DestinationPath "$env:RUNNER_TEMP\fixture.zip"
+          "LOCALAPPDATA=$env:LOCALAPPDATA" | Add-Content $env:GITHUB_ENV
+
+      - name: Verify the online command with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:LOCALAPPDATA 'qmt-rpyc'
+          $env:Path = "$env:LOCALAPPDATA\Python311\Scripts;$env:Path"
+          $scriptText = Get-Content -LiteralPath .\install.ps1 -Raw
+          $fixtureZip = "$env:RUNNER_TEMP\fixture.zip"
+          $fixtureHash = '0' * 64
+          function Invoke-WebRequest {
+              param([switch]$UseBasicParsing, $Uri, $OutFile)
+              switch ($Uri) {
+                  'https://github.com/realqiyan/qmt-rpyc/releases/latest/download/SHA256SUMS' {
+                      Set-Content -LiteralPath $OutFile -Encoding Ascii -Value "$fixtureHash  release/qmt-rpyc-v1.2.3-windows.zip"
+                  }
+                  'https://github.com/realqiyan/qmt-rpyc/releases/download/v1.2.3/qmt-rpyc-v1.2.3-windows.zip' {
+                      Copy-Item -LiteralPath $fixtureZip -Destination $OutFile
+                  }
+                  default { throw "unexpected URL $Uri" }
+              }
+          }
+          $before = $env:Path
+          try {
+              $scriptText | Invoke-Expression
+              throw 'accepted a corrupt ZIP'
+          } catch {
+              if ($_.Exception.Message -notlike '*checksum mismatch*') { throw }
+          }
+          if ($before -ne $env:Path -or (Test-Path "$root\manager")) { throw 'changed state before verification' }
+          $fixtureHash = (Get-FileHash -LiteralPath $fixtureZip -Algorithm SHA256).Hash
+          $scriptText | Invoke-Expression
+          if ((Get-Command qmt-rpyc-server).Source -ne "$root\bin\qmt-rpyc-server.cmd") { throw 'old launcher still active' }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($userPath -split ';')[0] -ne "$root\bin") { throw 'user PATH not registered' }
+
+      - name: Exercise the stable launcher, rollback and repeat setup in PowerShell 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:LOCALAPPDATA 'qmt-rpyc'
+          $old = Join-Path $env:LOCALAPPDATA 'Python311'
           $server = "$root\bin\qmt-rpyc-server.cmd"
           & $server --version
           if ($LASTEXITCODE) { throw "server launcher failed" }
@@ -130,3 +173,8 @@ jobs:
           & $server rollback
           if ($LASTEXITCODE) { throw "reselecting the prepared release failed" }
           if ((Get-Content "$root\config.env") -ne '# preserved') { throw "configuration changed" }
+          $savedPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          function Invoke-WebRequest { throw 'managed update must not download the bootstrap ZIP' }
+          Get-Content -LiteralPath .\install.ps1 -Raw | Invoke-Expression
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $savedPath) { throw 'changed PATH on repeat' }
+          if ((Get-Command qmt-rpyc-server).Source -ne $server) { throw 'managed launcher missing' }

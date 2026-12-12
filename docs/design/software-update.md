@@ -10,6 +10,12 @@ Windows 的 console-script 启动器在执行期间可能无法被 pip 替换。
 
 ## 托管安装
 
+[在线入口](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1)直接从仓库 `master` 加载。首次安装和迁移读取最新正式 Release 的 `SHA256SUMS`，从唯一匹配的 Windows 包名取出版本，按该版本下载 ZIP，校验通过才解压运行随包安装器。固定版本下载可避免两次请求之间发布新版本造成混用。临时目录在调用结束后清理。
+
+已存在 `installation.json` 时，脚本从固定入口调用本机 `update`，无需下载 ZIP。缺少启动脚本或管理器解释器时先用正式包修复入口。否则脚本依次查找旧托管 venv、PATH 中的 `qmt-rpyc-server.exe` 和当前用户默认 Python 安装目录，最后一种情况有多个候选时由用户选择。找到旧环境就调用 `--migrate`，没有找到则首次安装。
+
+在线脚本在确认服务端版本和配置路径后，将 `bin` 放在当前进程和用户 PATH 首位，保留其他路径和原有变量引用，重复执行会去重。系统 PATH 和 PowerShell 配置文件保持不变。手动执行 ZIP 中的批处理不会设置 PATH。
+
 用户目录为 `%LOCALAPPDATA%\qmt-rpyc`。安装器使用发行包内唯一且与固定版本匹配的 wheel。缺少 wheel 时从对应官方索引下载固定版本。管理器和服务端使用各自的 Python 环境。
 
 | 路径 | 职责 |

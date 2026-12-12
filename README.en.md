@@ -22,37 +22,37 @@ Profiles store non-secret connection settings by default and read `QMT_RPYC_AUTH
 
 ### Windows server
 
-Extract the Windows ZIP with the managed installer. For a **new installation**, run `install-server.bat`. The installer prefers the bundled wheel, otherwise it downloads the pinned release. It preserves existing configuration.
-
-For an **existing installation**, migrate once from PowerShell in the extracted directory. Use the first command for a pip installation on PATH, or the second for the old managed venv.
+**Install, migrate or update with one command.** Open PowerShell on the Windows machine as the user who runs QMT. This command runs the repository's [installer](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1). Review the script before running it.
 
 ```powershell
-.\install-server.bat --migrate (Get-Command qmt-rpyc-server).Source
-# OR
-.\install-server.bat --migrate
+Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install.ps1 | Invoke-Expression
 ```
 
-Alternatively, install from PyPI or a source checkout:
+The script downloads and verifies the latest stable ZIP for a new install or migration. It automatically detects the old managed venv or an existing pip launcher. A managed installation uses its own `update` command. The script adds the launcher directory to the current shell and your user PATH. It leaves existing configuration in place.
+
+For a new installation, complete the configuration prompts and [deploy the BigQMT strategy](#full-qmt-strategy-deployment). After migration or a version change, verify the matching strategy and start the server.
+
+```powershell
+qmt-rpyc-server check
+qmt-rpyc-server start
+qmt-rpyc-server status
+```
+
+<details>
+<summary>Other options for installation</summary>
+
+For a manual installation, extract the [Windows ZIP](https://github.com/realqiyan/qmt-rpyc/releases/latest) and run `.\install-server.bat`. For an existing installation add `--migrate` and the path to the previous `qmt-rpyc-server.exe`, or just `--migrate` for the default managed venv. The manual installer leaves PATH unchanged. Use `& "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd" status` in PowerShell.
 
 ```bat
-REM Install from PyPI
+REM Ordinary pip installation
 py -3 -m pip install "qmt-rpyc[server]==0.10.7"
 
-REM Editable source setup (creates .venv and uses repository .env)
+REM Editable source setup
 scripts\setup.bat
 .venv\Scripts\qmt-rpyc-server.exe --config .env start
 ```
 
-Use the stable launcher after installation or migration. The alias applies to the current PowerShell session. For future sessions put `%LOCALAPPDATA%\qmt-rpyc\bin` before the original Python Scripts directory on PATH. The installer leaves PATH unchanged.
-
-```powershell
-Set-Alias qmt-rpyc-server "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd"
-qmt-rpyc-server --version
-qmt-rpyc-server start
-qmt-rpyc-server status
-qmt-rpyc-server stop
-qmt-rpyc-server restart
-```
+</details>
 
 The managed server config defaults to `%LOCALAPPDATA%\qmt-rpyc\config.env` (override with `--config PATH`; environment variables override file values; see `.env.example`).
 
@@ -61,8 +61,7 @@ The managed server config defaults to `%LOCALAPPDATA%\qmt-rpyc\config.env` (over
 The Windows Release ZIP bundles a GBK `bigqmt_strategy.py` using the default pipe name. To use a custom pipe or regenerate after an upgrade (no source checkout or running QMT required):
 
 ```powershell
-$serverExe = "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd"
-& $serverExe qmt generate --output .\bigqmt_strategy.py --force
+qmt-rpyc-server qmt generate --output .\bigqmt_strategy.py --force
 ```
 
 Copy the file into full QMT preserving **GBK encoding** and run it as a standalone strategy (stop the previous bridge strategy first to avoid pipe conflicts), then run server `check`/`start` and client `check`/`self-test`.

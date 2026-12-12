@@ -22,36 +22,37 @@ Profile 默认仅保存非敏感连接参数，密钥通过 `QMT_RPYC_AUTH_KEY` 
 
 ### Windows 服务端
 
-完整解压带新版安装器的 Windows ZIP。**首次安装**运行 `install-server.bat`。安装器优先使用随包 wheel，缺少时下载固定版本，并保留已有配置。
-
-**现有安装**在解压目录打开 PowerShell，按原安装方式选择一条命令迁移一次。迁移会安装随包版本，保留原环境供回退。
+**首次安装、旧版迁移和日常升级都用这一条命令。** 在运行 QMT 的 Windows 电脑上，用同一用户打开 PowerShell。命令会执行本仓库的[安装脚本](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1)，运行前可先查看脚本内容。
 
 ```powershell
-.\install-server.bat --migrate (Get-Command qmt-rpyc-server).Source  # 原来通过 PATH 使用 pip 安装的命令
-.\install-server.bat --migrate                                      # 原来使用默认托管 venv
+Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install.ps1 | Invoke-Expression
 ```
 
-也可直接从 PyPI 安装或使用源码环境：
+脚本会识别旧版托管 venv 或 pip 安装的服务端。首次安装和迁移时自动下载并校验最新正式版，已迁移的机器直接执行本机 `update`。脚本保留已有配置，自动把命令目录放到当前窗口和用户 PATH 前面。
+
+首次安装按提示完成配置，再[部署 BigQMT 策略](#完整-qmt-策略部署)。迁移或版本切换后，确认策略配套再启动服务。
+
+```powershell
+qmt-rpyc-server check
+qmt-rpyc-server start
+qmt-rpyc-server status
+```
+
+<details>
+<summary>手动安装、普通 pip 安装和源码环境</summary>
+
+手动安装时，解压 [Windows ZIP](https://github.com/realqiyan/qmt-rpyc/releases/latest) 后运行 `.\install-server.bat`。迁移时追加 `--migrate` 和原 `qmt-rpyc-server.exe` 路径，旧版默认托管 venv 只需追加 `--migrate`。手动安装保留原 PATH，可在 PowerShell 用 `& "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd" status` 调用。
 
 ```bat
-REM PyPI 安装
+REM 普通 pip 安装
 py -3 -m pip install "qmt-rpyc[server]==0.10.7"
 
-REM 源码安装（创建 .venv 并使用仓库 .env）
+REM 源码安装
 scripts\setup.bat
 .venv\Scripts\qmt-rpyc-server.exe --config .env start
 ```
 
-托管安装或迁移完成后，用固定入口管理服务。下方别名对当前 PowerShell 窗口生效。长期使用可将 `%LOCALAPPDATA%\qmt-rpyc\bin` 放在 PATH 中原 Python Scripts 目录之前。安装器保留原 PATH。
-
-```powershell
-Set-Alias qmt-rpyc-server "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd"
-qmt-rpyc-server --version
-qmt-rpyc-server start
-qmt-rpyc-server status
-qmt-rpyc-server stop
-qmt-rpyc-server restart
-```
+</details>
 
 托管服务端默认配置位于 `%LOCALAPPDATA%\qmt-rpyc\config.env`（可用 `--config PATH` 指定，环境变量优先于配置文件；桥接变量见 `.env.example`）。
 
@@ -60,8 +61,7 @@ qmt-rpyc-server restart
 Windows Release ZIP 内置默认管道名的 GBK `bigqmt_strategy.py`。如需自定义管道或升级后重新生成（无需源码或运行中的 QMT）：
 
 ```powershell
-$serverExe = "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd"
-& $serverExe qmt generate --output .\bigqmt_strategy.py --force
+qmt-rpyc-server qmt generate --output .\bigqmt_strategy.py --force
 ```
 
 将生成的文件以 **GBK 编码**导入完整 QMT 并作为独立策略运行（替换前先停止旧策略避免管道冲突），然后执行服务端 `check`、`start` 及客户端 `check` / `self-test`。
