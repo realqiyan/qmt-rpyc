@@ -2,8 +2,24 @@
 import time
 
 from rpyc.core.protocol import Connection
+from rpyc.utils.server import ThreadedServer
 
 _FLUSH_TIMEOUT_SECONDS = 5.0
+
+
+class TLSThreadedServer(ThreadedServer):
+    """Include the socket returned by the authenticator in RPyC's shutdown set."""
+
+    def _serve_client(self, sock, credentials):
+        # SSLContext.wrap_socket detached the raw socket tracked at accept().
+        # Register before checking active so a racing close cannot miss both.
+        self.clients.add(sock)
+        try:
+            if self.active:
+                return super()._serve_client(sock, credentials)
+        finally:
+            self.clients.discard(sock)
+            sock.close()
 
 
 class ManagedConnection(Connection):

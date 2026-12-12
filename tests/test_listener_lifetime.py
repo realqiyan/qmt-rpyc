@@ -95,3 +95,46 @@ def test_shutdown_attempts_all_cleanup_even_when_a_resource_raises(tmp_path, mon
     with pytest.raises(RuntimeError, match="injected shutdown error"):
         start_server(_config(cache_path=tmp_path / "cache.db"))
     assert events == ["listener", "downloads", "cache", "bridge"]
+
+
+def test_stop_closes_the_authenticated_socket_after_tls_detaches_the_original(monkeypatch):
+    import socket
+    import threading
+
+    import rpyc
+    from qmt_rpyc.server import managed_protocol, main
+
+    # wrap_socket transfers the native descriptor and leaves RPyC tracking a
+    # detached original socket. Run the real accept/authenticate/close path.
+    wrapped = []
+    accepted = threading.Event()
+    released = threading.Event()
+
+    def wrap_socket(raw, server_side):
+        assert server_side
+        wrapped.append(socket.socket(fileno=raw.detach()))
+        return wrapped[-1]
+
+    def hold(self, sock, credentials):
+        accepted.set()
+        released.wait(3)
+
+    monkeypatch.setattr(listeners.ThreadedServer, "_serve_client", hold)
+    server = managed_protocol.TLSThreadedServer(
+        rpyc.Service, hostname="127.0.0.1", port=0, auto_register=False,
+        authenticator=main._make_tls_authenticator(SimpleNamespace(wrap_socket=wrap_socket)),
+    )
+    thread = threading.Thread(target=server.start, daemon=True)
+    thread.start()
+    try:
+        with socket.create_connection(("127.0.0.1", server.port), timeout=2):
+            assert accepted.wait(2)
+            server.close()
+            assert wrapped[0].fileno() == -1
+    finally:
+        released.set()
+        server.close()
+        for sock in wrapped:
+            sock.close()
+        thread.join(3)
+    assert not thread.is_alive()

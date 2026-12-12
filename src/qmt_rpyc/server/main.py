@@ -16,6 +16,7 @@ from qmt_rpyc.server.config import (
     validate_config,
 )
 from qmt_rpyc.server.logging_config import server_logging
+from qmt_rpyc.server.managed_protocol import TLSThreadedServer
 from qmt_rpyc.server.redaction import mask_account
 from qmt_rpyc.version import __version__
 from qmt_rpyc.contracts.operations import CONTRACT_VERSION
@@ -172,7 +173,8 @@ def start_server(cfg, tls=None, runtime=None):
                 context.verify_mode = ssl.CERT_REQUIRED
             authenticator = _make_tls_authenticator(context, authenticator)
 
-        server = ThreadedServer(
+        listener = TLSThreadedServer if tls else ThreadedServer
+        server = listener(
             service, hostname=host, port=port,
             protocol_config=config, authenticator=authenticator)
         resources.callback(server.close)

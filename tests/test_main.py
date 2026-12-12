@@ -140,7 +140,6 @@ def test_provider_setup_error_fails_before_listener_or_background_attempt(monkey
 def test_tls_wraps_per_connection_in_authenticator_and_cleanup_order(monkeypatch, tmp_path):
     import qmt_rpyc.adapters.bigqmt.connection as connection
     import qmt_rpyc.server.downloads as download_manager
-    import rpyc.utils.server
     from rpyc.utils.authenticators import AuthenticationError
 
     calls = []
@@ -215,7 +214,7 @@ def test_tls_wraps_per_connection_in_authenticator_and_cleanup_order(monkeypatch
 
     monkeypatch.setattr(connection, "ConnectionManager", FakeConnectionManager)
     monkeypatch.setattr(download_manager, "DownloadTaskManager", FakeDownloadManager)
-    monkeypatch.setattr(rpyc.utils.server, "ThreadedServer", FakeServer)
+    monkeypatch.setattr("qmt_rpyc.server.main.TLSThreadedServer", FakeServer)
     ctx_holder = []
 
     def make_ctx(protocol):
