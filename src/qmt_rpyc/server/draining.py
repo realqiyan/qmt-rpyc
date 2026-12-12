@@ -13,12 +13,22 @@ class RequestGate:
         self._condition = threading.Condition()
         self._active = 0
         self._replies = 0
-        self._draining = False
+        self._state = 'open'
+
+    @property
+    def accepting(self):
+        with self._condition:
+            return self._state == 'open'
+
+    @property
+    def drained(self):
+        with self._condition:
+            return self._state == 'drained'
 
     @contextmanager
     def admit(self):
         with self._condition:
-            if self._draining:
+            if self._state != 'open':
                 raise DrainingError('Server is draining for local maintenance')
             self._active += 1
         try:
@@ -40,21 +50,21 @@ class RequestGate:
                 self._condition.notify_all()
 
     def _wait_idle(self, deadline):
-        with self._condition:
-            while self._active or self._replies:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError('Requests did not finish before stop timeout')
-                self._condition.wait(remaining)
+        while self._active or self._replies:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Requests did not finish before stop timeout')
+            self._condition.wait(remaining)
 
     def drain(self, downloads, timeout):
         deadline = time.monotonic() + timeout
         with self._condition:
-            if self._draining:
+            if self._state != 'open':
                 raise DrainingError('Server is already draining')
-            self._draining = True
+            self._state = 'draining'
         try:
-            self._wait_idle(deadline)
+            with self._condition:
+                self._wait_idle(deadline)
             while downloads is not None:
                 stats = downloads.get_stats()
                 if not stats['pending'] and not stats['running']:
@@ -63,9 +73,11 @@ class RequestGate:
                 if remaining <= 0:
                     raise TimeoutError('Downloads did not finish before stop timeout')
                 time.sleep(min(.05, remaining))
-            self._wait_idle(deadline)
+            with self._condition:
+                self._wait_idle(deadline)
+                self._state = 'drained'
         except BaseException:
             with self._condition:
-                self._draining = False
+                self._state = 'open'
                 self._condition.notify_all()
             raise

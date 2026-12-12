@@ -201,7 +201,7 @@ def test_drain_waits_for_requests_and_downloads_and_rejects_new_work():
     thread = threading.Thread(target=lambda: (gate.drain(manager, 3), finished.set()))
     thread.start()
     deadline = time.monotonic() + 1
-    while not gate._draining and time.monotonic() < deadline:
+    while gate.accepting and time.monotonic() < deadline:
         time.sleep(.01)
     with pytest.raises(DrainingError):
         with gate.admit():
@@ -335,7 +335,7 @@ def test_stop_delivers_inflight_rpc_reply_before_closing_clients(monkeypatch):
     stop_thread.start()
     try:
         deadline = time.monotonic() + 1
-        while not gate_runtime.gate._draining and time.monotonic() < deadline:
+        while gate_runtime.gate.accepting and time.monotonic() < deadline:
             time.sleep(.01)
         assert not stopped
         release.set()
@@ -349,3 +349,55 @@ def test_stop_delivers_inflight_rpc_reply_before_closing_clients(monkeypatch):
         client.close()
         server.close()
         server_thread.join(3)
+
+
+@pytest.mark.parametrize("drained,closed", [(True, True), (False, True), (True, False)])
+def test_only_an_already_closed_socket_after_drain_finishes_is_eof(drained, closed, monkeypatch):
+    import socket
+    import rpyc
+    from rpyc.core.channel import Channel
+    from rpyc.core.stream import SocketStream
+    from qmt_rpyc.server.managed_protocol import ManagedConnection
+
+    gate = RequestGate()
+
+    class Service(rpyc.Service):
+        _protocol = ManagedConnection
+        _request_gate = gate
+
+    def failed_poll(self, timeout):
+        raise OSError("poll failed")
+
+    sock, peer = socket.socketpair()
+    with sock, peer:
+        channel = Channel(SocketStream(sock))
+        connection = Service._connect(channel)
+        try:
+            if drained:
+                gate.drain(None, 1)
+            if closed:
+                # The RPyC listener closes its native client socket independently of the worker.
+                sock.close()
+            monkeypatch.setattr(Channel, 'poll', failed_poll)
+            with pytest.raises(EOFError if drained and closed else OSError, match='poll failed'):
+                connection.serve(0)
+        finally:
+            sock.close()
+            connection.close()
+
+
+def test_stop_is_final_even_when_a_close_worker_cannot_start(monkeypatch):
+    from unittest.mock import Mock
+    from qmt_rpyc.server.managed import Runtime
+
+    runtime = Runtime()
+    listener = Mock(active=True)
+    runtime.attach(listener, None, None)
+    monkeypatch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("no worker")))
+    assert runtime.handle("stop", 1) == {"status": "stopping"}
+    assert runtime.handle("stop", 1) == {"status": "stopping"}
+    assert runtime.handle("status", 1)["rpc_ready"] is False
+    listener.close.assert_called_once_with()
+    with pytest.raises(DrainingError):
+        with runtime.gate.admit():
+            pytest.fail("must not execute")

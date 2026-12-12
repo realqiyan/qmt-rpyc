@@ -224,7 +224,7 @@ def test_q2_operation_error_all_variants_round_trip_and_reject_tampering():
     # RequestGate draining semantics backing SERVER_DRAINING (f653d66).
     gate = RequestGate()
     with gate.admit():
-        # Timeout during drain must roll back _draining so subsequent requests are admitted.
+        # Timeout during drain must reopen admission so subsequent requests are admitted.
         with pytest.raises(TimeoutError):
             gate.drain(None, timeout=0.01)
     with gate.admit():

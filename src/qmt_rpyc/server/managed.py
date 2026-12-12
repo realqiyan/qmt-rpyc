@@ -18,7 +18,6 @@ class Runtime:
         self.downloads = None
         self.connection = None
         self._stop_lock = threading.Lock()
-        self._closing = False
 
     def attach(self, server, downloads, connection):
         self.server = server
@@ -27,22 +26,29 @@ class Runtime:
 
     def handle(self, command, timeout):
         if command == 'status':
-            ready = bool(self.server and self.server.active and not self._closing)
-            return dict(status='stopping' if self._closing else 'running',
+            closing = self.gate.drained
+            ready = bool(self.server and self.server.active and not closing)
+            return dict(status='stopping' if closing else 'running',
                         pid=os.getpid(), rpc_ready=ready, launch_id=self.launch_id)
         if command != 'stop':
             return dict(status='error', message='Unknown local control command')
         if not self._stop_lock.acquire(blocking=False):
             return dict(status='error', message='Server is already stopping')
         try:
+            if self.gate.drained:
+                return dict(status='stopping')
             if not self.server or not self.server.active:
                 return dict(status='error', message='Server is not ready for orderly stop; inspect server.log')
-            self.gate.drain(self.downloads, timeout)
-            self._closing = True
-            threading.Thread(target=self.server.close, daemon=True).start()
+            try:
+                self.gate.drain(self.downloads, timeout)
+            except (TimeoutError, RuntimeError) as exc:
+                return dict(status='error', message=str(exc) + '; new requests are accepted again')
+            try:
+                threading.Thread(target=self.server.close, daemon=True).start()
+            except RuntimeError:
+                # Admission has already closed. Complete the stop even if a worker cannot start.
+                self.server.close()
             return dict(status='stopping')
-        except (TimeoutError, RuntimeError) as exc:
-            return dict(status='error', message=str(exc) + '; new requests are accepted again')
         finally:
             self._stop_lock.release()
 
