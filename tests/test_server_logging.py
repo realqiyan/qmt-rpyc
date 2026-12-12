@@ -63,3 +63,18 @@ def test_unavailable_crash_log_keeps_stderr_until_exit(tmp_path, monkeypatch):
         faulthandler.enable.assert_called_once_with()
         faulthandler.disable.assert_not_called()
     faulthandler.disable.assert_called_once_with()
+
+
+def test_overlapping_launch_cannot_mix_process_logs(tmp_path):
+    root = logging.getLogger()
+    before = tuple(root.handlers), root.level
+    with entry.server_logging(tmp_path / "active", console=False):
+        with pytest.raises(RuntimeError, match="already active"):
+            with entry.server_logging(tmp_path / "second", verbose=True, console=False):
+                pytest.fail("overlap must fail before attaching handlers")
+        root.info("first server only")
+    assert (tuple(root.handlers), root.level) == before
+    assert not (tmp_path / "second" / "rpyc_server.log").exists()
+    with entry.server_logging(tmp_path / "second", console=False):
+        root.info("second server only")
+    assert "first server only" not in (tmp_path / "second" / "rpyc_server.log").read_text(encoding="utf-8")

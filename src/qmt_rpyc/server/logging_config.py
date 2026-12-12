@@ -1,9 +1,13 @@
 import faulthandler
 import logging
 import os
+import threading
 from contextlib import ExitStack, contextmanager
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
+
+
+_PROCESS_LOGGING = threading.Lock()
 
 
 class _ConsoleFilter(logging.Filter):
@@ -39,11 +43,17 @@ def server_logging(log_dir="logs", verbose=False, console=True):
     """Keep rotating logs and the crash stream open for this launch only."""
     root = logging.getLogger()
     directory = Path(log_dir)
-    directory.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     level = logging.DEBUG if verbose else logging.INFO
 
     with ExitStack() as resources:
+        # Root handlers and faulthandler belong to the process, unlike the
+        # listeners, which can still run independently via start_server().
+        if not _PROCESS_LOGGING.acquire(blocking=False):
+            raise RuntimeError("Server logging is already active in this process")
+        resources.callback(_PROCESS_LOGGING.release)
+        directory.mkdir(parents=True, exist_ok=True)
+
         def attach(handler):
             resources.callback(handler.close)
             handler.setFormatter(fmt)

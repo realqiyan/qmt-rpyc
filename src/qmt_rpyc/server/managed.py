@@ -27,7 +27,7 @@ class Runtime:
     def handle(self, command, timeout):
         if command == 'status':
             closing = self.gate.drained
-            ready = bool(self.server and self.server.active and not closing)
+            ready = bool(self.server and self.server.active and self.gate.accepting)
             return dict(status='stopping' if closing else 'running',
                         pid=os.getpid(), rpc_ready=ready, launch_id=self.launch_id)
         if command != 'stop':

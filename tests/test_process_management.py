@@ -329,6 +329,7 @@ def test_stop_delivers_inflight_rpc_reply_before_closing_clients(monkeypatch):
         while gate_runtime.gate.accepting and time.monotonic() < deadline:
             time.sleep(.01)
         assert not stopped
+        assert not gate_runtime.handle("status", 1)["rpc_ready"]
         release.set()
         call_thread.join(3)
         stop_thread.join(3)
