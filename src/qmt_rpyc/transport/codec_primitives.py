@@ -6,7 +6,7 @@ import re
 import types
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, wraps
 from operator import attrgetter
 from typing import TypeVar, Union
 
@@ -273,13 +273,60 @@ def _validate_opt_datetime(value, _utc=_UTC):
 
 
 _OPT_PRIMITIVE_VALIDATORS = {
-    float: _decode_opt_float,
-    str: _decode_opt_str,
-    int: _decode_opt_int,
-    bool: _decode_opt_bool,
+    **_OPT_PRIMITIVE_DECODERS,
     date: _validate_opt_date,
     datetime: _validate_opt_datetime,
 }
+_PRIMITIVE_DECODERS = {
+    None: _decode_none, _NONE_TYPE: _decode_none,
+    str: _decode_str, int: _decode_int, float: _decode_float, bool: _decode_bool,
+    date: _decode_date, datetime: _decode_datetime,
+}
+_PRIMITIVE_VALIDATORS = {
+    **_PRIMITIVE_DECODERS,
+    date: _validate_date, datetime: _validate_datetime,
+}
+
+
+def _cached_compiler(compile_model):
+    """A union and its reverse compare equal but may produce different values."""
+    @lru_cache(maxsize=512)
+    def cached(model_type, bindings, annotation_id, bound_ids):
+        # Keeping the annotations alive in the key prevents identity reuse.
+        return compile_model(model_type, bindings)
+
+    @wraps(compile_model)
+    def compile_cached(model_type, bindings=_EMPTY_BINDINGS):
+        bound_ids = frozenset((key, id(value)) for key, value in bindings) if bindings else None
+        return cached(model_type, bindings, id(model_type), bound_ids)
+
+    compile_cached.cache_info = cached.cache_info
+    compile_cached.cache_clear = cached.cache_clear
+    compile_cached.cache_parameters = cached.cache_parameters
+    return compile_cached
+
+
+def _unbound_parameter(value):
+    raise ProtocolError("unbound generic parameter")
+
+
+def _compile_optional(args, bindings, compile_inner, primitives):
+    none_first = args[0] is _NONE_TYPE
+    inner = args[1] if none_first else args[0]
+    if not none_first and inner in primitives:
+        return primitives[inner]
+    convert = compile_inner(inner, bindings)
+
+    def optional(value):
+        if value is None:
+            return None
+        try:
+            return convert(value)
+        except (ProtocolError, ValueError, TypeError) as exc:
+            failures = ("expected null", str(exc)) if none_first else (str(exc), "expected null")
+            raise ProtocolError("no declared union variant matches: " + "; ".join(failures)) from exc
+
+    return optional
 
 
 def _resolve_bindings(concrete, args, bindings):

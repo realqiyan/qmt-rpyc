@@ -1,8 +1,6 @@
 """Compiled in-memory strict validators/normalizers equivalent to decode(T, encode(v))."""
 import collections.abc
 from dataclasses import fields, is_dataclass
-from datetime import date, datetime
-from functools import lru_cache
 from operator import attrgetter
 from types import MappingProxyType
 from typing import Literal, TypeVar, get_args, get_origin, get_type_hints
@@ -14,50 +12,30 @@ from .codec_primitives import (
     _EMPTY_BINDINGS,
     _NONE_TYPE,
     _OPT_PRIMITIVE_VALIDATORS,
+    _PRIMITIVE_VALIDATORS,
     _UNION_ORIGINS,
+    _cached_compiler,
+    _compile_optional,
     _construct_dataclass,
-    _decode_bool,
-    _decode_float,
-    _decode_int,
-    _decode_none,
-    _decode_str,
     _resolve_bindings,
-    _validate_date,
-    _validate_datetime,
+    _unbound_parameter,
     encode,
 )
 
 
-@lru_cache(maxsize=512)
+@_cached_compiler
 def compile_validator(model_type, bindings=_EMPTY_BINDINGS):
     """Compile and cache an in-memory strict validator/normalizer equivalent to decode(T, encode(v))."""
     if isinstance(model_type, TypeVar):
         bindings_dict = dict(bindings)
         if model_type not in bindings_dict:
-            def _unbound(value):
-                raise ProtocolError("unbound generic parameter")
-            return _unbound
+            return _unbound_parameter
         return compile_validator(bindings_dict[model_type], bindings)
     origin = get_origin(model_type)
     args = get_args(model_type)
     if origin in _UNION_ORIGINS:
         if len(args) == 2 and _NONE_TYPE in args:
-            none_first = args[0] is _NONE_TYPE
-            inner = args[1] if none_first else args[0]
-            if not none_first and inner in _OPT_PRIMITIVE_VALIDATORS:
-                return _OPT_PRIMITIVE_VALIDATORS[inner]
-            inner_val = compile_validator(inner, bindings)
-
-            def _validate_optional(value, _inner=inner_val, _none_first=none_first):
-                if value is None:
-                    return None
-                try:
-                    return _inner(value)
-                except (ProtocolError, ValueError, TypeError) as exc:
-                    failures = ("expected null", str(exc)) if _none_first else (str(exc), "expected null")
-                    raise ProtocolError("no declared union variant matches: " + "; ".join(failures)) from exc
-
-            return _validate_optional
+            return _compile_optional(args, bindings, compile_validator, _OPT_PRIMITIVE_VALIDATORS)
         variant_vals = tuple(compile_validator(candidate, bindings) for candidate in args)
         counts = {}
         concretes = []
@@ -90,20 +68,8 @@ def compile_validator(model_type, bindings=_EMPTY_BINDINGS):
         return _validate_union
     if origin is Literal:
         return compile_decoder(model_type, bindings)
-    if model_type is _NONE_TYPE or model_type is None:
-        return _decode_none
-    if model_type is str:
-        return _decode_str
-    if model_type is bool:
-        return _decode_bool
-    if model_type is int:
-        return _decode_int
-    if model_type is float:
-        return _decode_float
-    if model_type is date:
-        return _validate_date
-    if model_type is datetime:
-        return _validate_datetime
+    if model_type in _PRIMITIVE_VALIDATORS:
+        return _PRIMITIVE_VALIDATORS[model_type]
     if origin is list:
         if len(args) != 1:
             fallback_dec = compile_decoder(model_type, bindings)

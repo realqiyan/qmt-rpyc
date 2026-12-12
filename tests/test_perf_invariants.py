@@ -269,3 +269,24 @@ def test_bigqmt_strategy_build_parses_python36_and_encodes_gbk():
 
 def test_contract_hash_remains_immutable():
     assert CONTRACT_HASH == '0412c8f30bbd8b35931f5e07a67adbd1f0ce309fdef30c57577d4bc9935abf18'
+
+
+@pytest.mark.parametrize("convert", [codec.decode, codec.validate])
+def test_cached_union_preserves_declared_variant_order(convert):
+    # typing unions compare equal in both orders. The first successful
+    # conversion still determines whether an integral value remains an int.
+    assert type(convert(Union[float, int], 7)) is float
+    assert type(convert(Union[int, float], 7)) is int
+    assert type(convert(Union[float, int], 7)) is float
+
+
+@pytest.mark.parametrize("convert", [codec.decode, codec.validate])
+def test_cached_optional_keeps_null_diagnostics_in_declaration_order(convert):
+    for model, expected in [
+        (Union[None, Tuple[int, ...]], "expected null; expected JSON array"),
+        (Optional[Tuple[int, ...]], "expected JSON array; expected null"),
+    ]:
+        assert convert(model, None) is None
+        with pytest.raises(ProtocolError) as failure:
+            convert(model, "bad")
+        assert str(failure.value) == "no declared union variant matches: " + expected
