@@ -12,7 +12,9 @@
   connection counts per launch or listener. Release the cache and bridge even
   if another resource fails to close.
 - Keep in-flight replies through shutdown and handle a closed client socket
-  after draining without suppressing errors on active connections.
+  after draining without suppressing errors on active connections. Close the
+  wrapped TLS socket during shutdown and reject overlapping process log owners.
+- Reject mismatched bundled Windows wheels before creating the managed environment.
 - Preserve declared union order in codec caches. Use one Shanghai market day
   definition for provider evidence and persistent cache freshness.
 

@@ -26,6 +26,10 @@ for %%F in ("%~dp0qmt_rpyc-*-py3-none-any.whl") do (
             echo [ERROR] Multiple qmt-rpyc wheels found. Extract a clean bundle.
             exit /b 1
         )
+        if /I not "%%~nxF"=="qmt_rpyc-%QMT_RPYC_VERSION%-py3-none-any.whl" (
+            echo [ERROR] Bundled wheel does not match qmt-rpyc %QMT_RPYC_VERSION%. Extract a clean bundle.
+            exit /b 1
+        )
         set "BUNDLED_WHEEL=%%~fF"
     )
 )

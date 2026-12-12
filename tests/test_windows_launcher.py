@@ -18,3 +18,18 @@ def test_installer_redirects_existing_install_to_update(tmp_path):
     assert result.returncode == 1
     assert b'update' in result.stdout
     assert (managed / 'qmt-rpyc-server.exe').read_bytes() == b'existing installation'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires Windows cmd')
+def test_installer_rejects_stale_wheel_before_creating_environment(tmp_path):
+    import shutil
+
+    installer = tmp_path / 'install-server.bat'
+    shutil.copyfile(Path(__file__).parents[1] / installer.name, installer)
+    (tmp_path / 'qmt_rpyc-0.0.0-py3-none-any.whl').touch()
+    result = subprocess.run(['cmd.exe', '/d', '/c', str(installer)],
+                            env={**os.environ, 'LOCALAPPDATA': str(tmp_path)},
+                            capture_output=True, timeout=10)
+    assert result.returncode == 1
+    assert b'does not match' in result.stdout
+    assert not (tmp_path / 'qmt-rpyc' / 'venv').exists()
