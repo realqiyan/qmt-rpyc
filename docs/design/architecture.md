@@ -1,6 +1,18 @@
 # 类型化 QMT 桥接架构
 
-qmt-rpyc 提供稳定的类型化业务操作，隔离客户端与完整 QMT（BigQMT）策略运行环境的差异。公共契约的权威定义是 [operations.py](../../src/qmt_rpyc/contracts/operations.py)，字段和调用行为见 [API 文档](../api/contract.md)，兼容编号与发行版本见[版本规则](../versioning.md)。本文集中记录架构、选择理由及运行限制。
+qmt-rpyc 让客户端通过稳定的业务接口访问完整 QMT（BigQMT）。客户端只需安装 Python 包。Windows 服务端负责网络通信、请求校验和数据缓存，QMT 内置策略负责在终端内调用原生接口。
+
+## 一次行情查询的执行路径
+
+以 [README 的行情示例](../../README.md#查询行情)为例，跟踪 `510050.SH` 的最新报价如何从 QMT 返回客户端。下列源码路径均相对于 [src/qmt_rpyc](https://github.com/realqiyan/qmt-rpyc/tree/master/src/qmt_rpyc)。
+
+1. **建立连接。** 客户端完成认证和[契约协商](#契约与协商)。[operations.py](https://github.com/realqiyan/qmt-rpyc/blob/master/src/qmt_rpyc/contracts/operations.py) 定义了 `market.get_ticks` 的请求和返回类型。客户端与服务端用同一套定义校验数据。
+2. **发送请求。** `client/market.py` 将代码列表封装成 `CodesRequest`。命令行从 JSON 构造相同的请求。`transport/messages.py` 校验参数、生成请求 ID，通过 RPyC 发送 JSON。
+3. **选择数据来源。** `server/dispatch.py` 检查操作和可用能力，再调用行情接口。`storage/providers.py` 将快照查询直接交给 BigQMT 适配器。换成历史日 K 查询时，这一步会先检查[持久缓存](persistent-cache.md#查询与刷新)。
+4. **在 QMT 中取价。** `adapters/bigqmt/reader.py` 通过同机命名管道发送 `ticks` 请求。策略的定时回调处理队列，`adapters/bigqmt/bridge_runtime.py` 在策略线程调用 `get_full_tick`。
+5. **返回结果。** `adapters/bigqmt/market.py` 把来源字段 `time` 和 `lastPrice` 转成 `Tick.observed_at` 和 `Tick.last_price`。服务端校验批量结果，客户端核对请求 ID 和结果模型。Python 调用方得到 `BatchResult`，命令行将其输出为 JSON。
+
+字段和调用行为见 [API 文档](../api/contract.md)，兼容编号与发行版本见[版本规则](../versioning.md)。
 
 ## 模块与依赖
 
@@ -60,6 +72,6 @@ RPC 先启动，BigQMT 管道首次探测及心跳重连在后台执行，使 QM
 
 项目自维护完整 QMT 策略桥，不依赖外部 `xtquant`、`numpy`、`pandas` 或 `psutil`。策略与外部服务通过 Windows 同机命名管道通信，远程仍使用 RPyC，避免额外中间件及策略环境网络依赖。管道实现保证重叠 I/O 异步读写、取消清理、断线恢复和未知结果不重发。策略生成文件使用 GBK 编码，兼容目标 Python 3.6；外部服务支持 64 位 Python 3.9+。
 
-策略生成核心位于安装包的 `adapters/bigqmt/strategy.py`，读取同包桥接源码并生成独立文件；CLI `qmt generate` 与发布构建脚本共用该核心，避免两套模板漂移。CLI 使用服务端配置优先级选择管道名，发布脚本使用默认管道名。生成只需标准库，不连接 QMT 或 RPC，不写入认证密钥或账户。版本与确定性源码指纹随文件生成，修改管道名也会改变指纹。使用方法见 [README](../../README.md)。
+策略生成核心位于安装包的 `adapters/bigqmt/strategy.py`，读取同包桥接源码并生成独立文件。CLI `qmt generate` 与发布构建脚本共用该核心，避免两套模板漂移。CLI 使用服务端配置优先级选择管道名，发布脚本使用默认管道名。生成只需标准库，不连接 QMT 或 RPC，不写入认证密钥或账户。版本与确定性源码指纹随文件生成，修改管道名也会改变指纹。操作步骤见 [Windows 服务端](../../README.md#windows-服务端)。
 
 BigQMT 的历史行情、财务及指数权重下载为兼容空实现：完整 QMT 自身负责数据获取，桥接仍创建独立任务并报告处理状态。`completed` 不表示发起了实际下载，不能用作刷新屏障或数据覆盖证据；capabilities 的 reason 与日志明确说明此差异。

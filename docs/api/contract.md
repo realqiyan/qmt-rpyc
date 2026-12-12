@@ -1,15 +1,6 @@
 # 公共 API 与模型查询
 
-公共操作、请求参数和返回类型的权威定义在 `src/qmt_rpyc/contracts/operations.py`。
-操作清单由契约生成，桥接调试入口独立于公共契约。发行版本与契约兼容编号的关系见[版本规则](../versioning.md)。
-
-K 线仅支持日 K；已移除日内查询及分钟/小时历史下载。客户端与服务端须同步升级，
-旧版契约协商会失败，不会静默把日内请求改成日线。
-
-财务查询及下载仅支持 Balance、Income、CashFlow、Capital、PershareIndex 五张核心表，默认全选五表。
-股东户数、十大股东与十大流通股东的表名、记录模型及响应字段已从公共契约移除，适用于所有 adapter。
-请求已移除的表在执行前报 `INVALID_ARGUMENTS`。未请求的表为 null，
-已请求且源端确认无记录的表为空数组，不用空数组掩盖不支持或缺失数据。
+第一次调用可以从[行情、日 K 和期权链示例](../usage.md)开始。公共操作、请求参数和返回类型以 `src/qmt_rpyc/contracts/operations.py` 为准。操作清单由契约生成，桥接调试入口独立于公共契约。客户端与服务端连接时会检查契约是否匹配，兼容范围见[版本规则](../versioning.md)。
 
 ## 按需查看接口
 
@@ -51,7 +42,8 @@ python scripts/dump_contract.py --output /tmp/qmt-contract.json
 ## 公共约定
 
 - 模型为冻结 dataclass；Python 序列为 tuple，JSON 中为数组。null 与空数组含义不同。
-- 日期用 YYYY-MM-DD；时刻必须含时区，线协议统一 UTC。日线标识使用上海交易日。
+- 日期用 YYYY-MM-DD。时刻必须含时区，线协议统一 UTC。K 线查询和历史行情下载仅支持日 K，使用上海交易日标识。
+- 财务查询及下载支持 Balance、Income、CashFlow、Capital、PershareIndex，默认全选五表。请求不支持的表时，执行前报 `INVALID_ARGUMENTS`。未请求的表为 null，已请求且源端确认无记录的表为空数组。
 - 身份字段是不透明字符串；保留券商后缀，不能全局把 SHO/SZO 改为 SH/SZ。
 - 批量最多 500 个不重复代码；结果逐项对应，失败不填零或静默丢弃。
 - 当前到期日和期权链只服务未到期合约（含当天）；详情按给定代码查询，不伪造历史目录。
@@ -81,7 +73,7 @@ QMT 声明类型不代表每个品种和账户均能使用；不自动替换券�
 
 `correlation_ref` 透传投资备注，不能用策略名替代订单关联标记。策略名由应用管理，适配器向 QMT 对应参数传空字符串。委托编号与柜台合同编号分别用于对应撤单方式；提交响应不表示成交，撤单 `succeeded` 也不表示最终已撤销。
 
-旧版本字段与操作的迁移历史见 [Changelog](../../CHANGELOG.md)，当前可用字段以本机 API describe 为准。
+旧版本字段与操作的迁移历史见[更新日志](https://github.com/realqiyan/qmt-rpyc/blob/master/CHANGELOG.md)，当前可用字段以本机 `api describe` 为准。
 
 ## 持久数据读取
 

@@ -1,6 +1,6 @@
 # 本机软件升级与进程管理
 
-客户端 CLI 安装在独立的用户环境中。Windows 托管服务采用独立管理入口和并排安装，升级时排空本机在途工作，升级成功后由用户启动服务。普通 Python 环境保留原地升级。命令示例见 [README](../../README.md)，版本配套见[版本规则](../versioning.md)。
+独立客户端 CLI 使用当前用户的专用环境。Windows 托管服务采用独立管理入口和并排安装，升级时排空本机在途工作，升级成功后由用户启动服务。普通 Python 环境保留原地升级。操作步骤见[首次安装](../../README.md#安装)和[升级与回退](../setup.md#升级与回退)，版本配套见[版本规则](../versioning.md)。
 
 ## 选择依据
 
@@ -18,15 +18,15 @@ Windows 的 console-script 启动器在执行期间可能无法被 pip 替换。
 
 ## Windows 托管安装
 
-[在线入口](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1)直接从仓库 `master` 加载。首次安装和迁移读取最新正式 Release 的 `SHA256SUMS`，从唯一匹配的 Windows 包名取出版本，按该版本下载 ZIP，校验通过才解压运行随包安装器。固定版本下载可避免两次请求之间发布新版本造成混用。临时目录在调用结束后清理。
+[在线入口](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1)从仓库 `master` 加载。首次安装和迁移时，脚本从 PyPI 查询稳定版，下载对应的 wheel，按 PyPI 元数据校验 SHA-256。下载超时或校验失败会中止安装。校验通过后，管理器与服务端使用同一份 wheel，分别安装到各自的 Python 环境。首次安装且没有 `config.env` 时，脚本在临时目录中执行 `init`，避免导入调用目录下无关的 `.env`。
 
-已存在 `installation.json` 时，脚本从固定入口调用本机 `update`，无需下载 ZIP。缺少启动脚本或管理器解释器时先用正式包修复入口。否则脚本依次查找旧托管 venv、PATH 中的 `qmt-rpyc-server.exe` 和当前用户默认 Python 安装目录，最后一种情况有多个候选时由用户选择。找到旧环境就调用 `--migrate`，没有找到则首次安装。
+已存在 `installation.json` 时，脚本从固定入口调用本机 `update`。缺少启动脚本或管理器解释器时先用正式包修复入口。没有安装记录时，脚本依次查找旧托管 venv、PATH 中的 `qmt-rpyc-server.exe` 和当前用户默认 Python 安装目录，最后一种情况有多个候选时由用户选择。找到旧环境就调用 `--migrate`，没有找到则首次安装。
 
 在线脚本在确认服务端版本和配置路径后，把服务命令目录放到当前进程和用户 PATH 前面。如果装有独立客户端，其命令目录排在服务命令目录之前。脚本保留其他路径和原有变量引用，重复执行会去重。系统 PATH 和 PowerShell 配置文件保持不变。手动执行 ZIP 中的批处理不会设置 PATH。
 
-也可手动解压 [Windows ZIP](https://github.com/realqiyan/qmt-rpyc/releases/latest)，在 PowerShell 中执行 `.\install-server.bat`。安装后使用 `& "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd" status` 查询状态。
+也可手动解压 [Windows ZIP](https://github.com/realqiyan/qmt-rpyc/releases/latest)，在 PowerShell 中执行 `.\install-server.bat`。批处理使用发行包内唯一且与固定版本匹配的 wheel。缺少 wheel 时从对应官方索引下载固定版本。安装后使用 `& "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd" status` 查询状态。
 
-用户目录为 `%LOCALAPPDATA%\qmt-rpyc`。安装器使用发行包内唯一且与固定版本匹配的 wheel。缺少 wheel 时从对应官方索引下载固定版本。管理器和服务端使用各自的 Python 环境。
+两种安装方式都使用当前用户的 `%LOCALAPPDATA%\qmt-rpyc` 目录。
 
 | 路径 | 职责 |
 |---|---|
@@ -39,7 +39,7 @@ Windows 的 console-script 启动器在执行期间可能无法被 pip 替换。
 
 `install-server.bat --migrate` 接受旧服务端 exe 或 Python 解释器路径，省略时使用旧版托管 `venv`。管理器探测旧解释器的 `sys.prefix` 和发行版本，用该路径定位旧服务。即使版本相同也建立独立安装。旧环境作为首次回退目标，后续清理跳过外部环境。迁移后使用 `bin` 入口，旧的全局命令仍指向原 Python。旧前台版本缺少本机控制时需先手动退出。
 
-管理器只在安装或显式运行 `install-server.bat --repair-manager` 时安装。修复时应先结束其他管理命令。日常更新保留管理器，因而可以切换到缺少新版升级命令的服务版本。
+安装、迁移和修复入口时会安装管理器。手动修复可执行 `install-server.bat --repair-manager`，修复前应先结束其他管理命令。日常更新保留管理器，因而可以切换到缺少新版升级命令的服务版本。
 
 ## 切换与回退
 
