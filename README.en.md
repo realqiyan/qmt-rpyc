@@ -2,7 +2,7 @@
 
 Use Python or the command line on macOS, Linux, or Windows to access full QMT (BigQMT). Query quotes, daily bars, option chains, financial reports, and account data, or submit and cancel stock orders. Only the Windows server needs to run QMT.
 
-[Install](#install) · [Usage](#usage) · [Architecture and implementation](#architecture-and-implementation) · [中文](README.md) · [v0.10.7](https://github.com/realqiyan/qmt-rpyc/releases/tag/v0.10.7) · [MIT](LICENSE)
+[Install](#install) · [Usage](#usage) · [Architecture and implementation](#architecture-and-implementation) · [中文](README.md) · [Latest release](https://github.com/realqiyan/qmt-rpyc/releases/latest) · [MIT](LICENSE)
 
 ## Install
 
@@ -55,8 +55,10 @@ Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/in
 **For a Python project**, install the package in the project's virtual environment. The package also provides the `qmt-rpyc-client` command.
 
 ```sh
-python -m pip install "qmt-rpyc==0.10.7"
+python -m pip install qmt-rpyc
 ```
+
+To connect to an older server, run `qmt-rpyc-server --version` on the server. In your project, run `python -m pip install "qmt-rpyc==X.Y.Z"` with `X.Y.Z` replaced by the reported version.
 
 The CLI installers use a dedicated environment. Rerun the relevant script to upgrade and keep existing settings. After switching server versions, start the service manually. See [upgrades and rollback](docs/setup.md#升级与回退) (Chinese).
 

@@ -2,7 +2,7 @@
 
 在 macOS、Linux 或 Windows 上，用 Python 或命令行访问完整 QMT（BigQMT）。你可以查询行情、日 K、期权链、财报和账户数据，也可以提交或撤销股票委托。只需在 Windows 服务端运行 QMT。
 
-[安装](#安装) · [使用](#使用) · [架构设计与实现](#架构设计与实现) · [English](README.en.md) · [v0.10.7](https://github.com/realqiyan/qmt-rpyc/releases/tag/v0.10.7) · [MIT](LICENSE)
+[安装](#安装) · [使用](#使用) · [架构设计与实现](#架构设计与实现) · [English](README.en.md) · [最新正式版](https://github.com/realqiyan/qmt-rpyc/releases/latest) · [MIT](LICENSE)
 
 ## 安装
 
@@ -55,8 +55,10 @@ Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/in
 **Python 项目**请在项目的虚拟环境中安装。包内也提供 `qmt-rpyc-client` 命令。
 
 ```sh
-python -m pip install "qmt-rpyc==0.10.7"
+python -m pip install qmt-rpyc
 ```
+
+如果要连接旧版服务端，先在服务端运行 `qmt-rpyc-server --version`，再用 `python -m pip install "qmt-rpyc==X.Y.Z"` 安装配套版本。将 `X.Y.Z` 换成查到的版本号。
 
 命令行安装脚本使用独立环境。再次运行对应脚本即可升级，已有配置会保留。服务端切换版本后需手动启动。详见[升级与回退](docs/setup.md#升级与回退)。
 
