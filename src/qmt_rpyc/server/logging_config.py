@@ -1,6 +1,9 @@
+import faulthandler
 import logging
 import os
+from contextlib import ExitStack, contextmanager
 from logging.handlers import TimedRotatingFileHandler
+from pathlib import Path
 
 
 class _ConsoleFilter(logging.Filter):
@@ -16,30 +19,46 @@ class _ConsoleFilter(logging.Filter):
         )
 
 
-def setup_logging(log_dir="logs", verbose=False, console=True):
+def _enable_crash_log(directory, resources):
+    if faulthandler.is_enabled():
+        # Python cannot restore a previous handler's file descriptor.
+        return
+    try:
+        stream = resources.enter_context((directory / "crash.log").open("a", encoding="utf-8"))
+        stream.write("\n==== rpyc server start pid={} ====\n".format(os.getpid()))
+        stream.flush()
+        faulthandler.enable(file=stream, all_threads=True)
+    except (OSError, ValueError, RuntimeError):
+        logging.getLogger(__name__).warning("Cannot use crash.log, falling back to stderr", exc_info=True)
+        faulthandler.enable()
+    resources.callback(faulthandler.disable)
+
+
+@contextmanager
+def server_logging(log_dir="logs", verbose=False, console=True):
+    """Keep rotating logs and the crash stream open for this launch only."""
     root = logging.getLogger()
-    for handler in root.handlers:
-        if getattr(handler, "_qmt_rpyc_handler", False):
-            return
+    directory = Path(log_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    level = logging.DEBUG if verbose else logging.INFO
 
-    os.makedirs(log_dir, exist_ok=True)
-    fmt = logging.Formatter(
-        "%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    with ExitStack() as resources:
+        def attach(handler):
+            resources.callback(handler.close)
+            handler.setFormatter(fmt)
+            root.addHandler(handler)
+            resources.callback(root.removeHandler, handler)
 
-    file_handler = TimedRotatingFileHandler(
-        os.path.join(log_dir, "rpyc_server.log"),
-        when="midnight", backupCount=7, encoding="utf-8")
-    file_handler.setFormatter(fmt)
-
-    root.setLevel(logging.DEBUG if verbose else logging.INFO)
-    file_handler._qmt_rpyc_handler = True
-    root.addHandler(file_handler)
-
-    if console:
-        console_handler = logging.StreamHandler()
-        console_handler.setLevel(logging.DEBUG if verbose else logging.INFO)
-        console_handler.setFormatter(fmt)
-        if not verbose:
-            console_handler.addFilter(_ConsoleFilter())
-        console_handler._qmt_rpyc_handler = True
-        root.addHandler(console_handler)
+        resources.callback(root.setLevel, root.level)
+        root.setLevel(level)
+        attach(TimedRotatingFileHandler(
+            directory / "rpyc_server.log", when="midnight", backupCount=7, encoding="utf-8"))
+        if console:
+            handler = logging.StreamHandler()
+            handler.setLevel(level)
+            if not verbose:
+                handler.addFilter(_ConsoleFilter())
+            attach(handler)
+        _enable_crash_log(directory, resources)
+        yield

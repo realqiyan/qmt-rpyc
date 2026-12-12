@@ -27,6 +27,7 @@ from qmt_rpyc.server.config import (
     write_env as _write_env,
 )
 from qmt_rpyc.server.environment import private_ipv4_addresses
+from qmt_rpyc.server.redaction import mask_account
 
 FIREWALL_RULE = "qmt-rpyc server"
 
@@ -59,14 +60,12 @@ def _confirm(prompt, default=False, assume_yes=False):
 
 def _masked_summary(values):
     account = values.get("QMT_ACCOUNT_ID", "")
-    if len(account) > 4:
-        account = account[:2] + "*" * (len(account) - 4) + account[-2:]
     return {
         "host": values.get("QMT_RPYC_HOST"),
         "port": values.get("QMT_RPYC_PORT"),
         "adapter": values.get("QMT_RPYC_ADAPTER", DEFAULT_ADAPTER),
         "bigqmt_pipe": values.get("QMT_RPYC_BIGQMT_PIPE", DEFAULT_PIPE),
-        "account": account or "(managed by QMT strategy)",
+        "account": mask_account(account) if account else "(managed by QMT strategy)",
         "auth_key": "set" if values.get("QMT_RPYC_AUTH_KEY") else "missing",
     }
 

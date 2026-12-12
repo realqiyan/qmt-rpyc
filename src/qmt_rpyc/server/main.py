@@ -1,7 +1,5 @@
 """Compose providers and run the authenticated RPC server."""
-import faulthandler
 import logging
-import os
 import socket
 import sys
 from contextlib import ExitStack
@@ -17,29 +15,13 @@ from qmt_rpyc.server.config import (
     valid_auth_key,
     validate_config,
 )
-from qmt_rpyc.server.logging_config import setup_logging
+from qmt_rpyc.server.logging_config import server_logging
 from qmt_rpyc.server.redaction import mask_account
 from qmt_rpyc.version import __version__
 from qmt_rpyc.contracts.operations import CONTRACT_VERSION
 
 logger = logging.getLogger(__name__)
-_crash_fp = None
 _TLS_HANDSHAKE_TIMEOUT = 5.0
-
-
-def _enable_crash_log(log_dir):
-    global _crash_fp
-    try:
-        path = Path(log_dir) / "crash.log"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _crash_fp = path.open("a", encoding="utf-8")
-        _crash_fp.write(
-            "\n==== rpyc server start pid={} ====\n".format(os.getpid())
-        )
-        _crash_fp.flush()
-        faulthandler.enable(file=_crash_fp, all_threads=True)
-    except Exception:
-        faulthandler.enable()
 
 
 def _make_tls_authenticator(context, inner=None, timeout=_TLS_HANDSHAKE_TIMEOUT):
@@ -216,8 +198,6 @@ def main(config_path=None, verbose=False, runtime=None):
     cfg = load_config(config_path)
     validate_config(cfg)
     console = True if runtime is None else getattr(runtime, "foreground", True)
-    setup_logging(cfg["log_dir"], verbose=verbose, console=console)
-    _enable_crash_log(cfg["log_dir"])
 
     tls = None
     if cfg["tls_keyfile"] and cfg["tls_certfile"]:
@@ -227,9 +207,10 @@ def main(config_path=None, verbose=False, runtime=None):
             "ca_certs": cfg["tls_ca_certs"],
         }
 
-    if runtime is None:
-        return start_server(cfg, tls)
-    return start_server(cfg, tls, runtime=runtime)
+    with server_logging(cfg["log_dir"], verbose=verbose, console=console):
+        if runtime is None:
+            return start_server(cfg, tls)
+        return start_server(cfg, tls, runtime=runtime)
 
 
 if __name__ == "__main__":
