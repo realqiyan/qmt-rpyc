@@ -1,124 +1,61 @@
-# Repository Guidelines
+# qmt-rpyc
 
-## Project Overview
+The cross-platform client and Windows server support Python 3.9+. The server runs alongside full QMT (BigQMT) with 64-bit Python.
 
-qmt-rpyc is an RPyC bridge that exposes stable typed business operations backed by full QMT (BigQMT) to remote clients. The server runs on Windows beside full QMT; the client package works on Linux, macOS, and Windows.
+## Behavior to preserve
 
-## Project Structure
+- RPC must [start without QMT](tests/test_startup_recovery.py). Health checks report `connected=False` until the bridge connects. Recover without restarting RPC.
+- If order submission, cancellation or download task creation has an uncertain outcome, report `unknown` and never retry automatically.
+- Reject batches with duplicate codes or more than `MAX_CODES` entries. Limit concurrency and return one result or error per code in input order.
+- Check [cache coverage and freshness](docs/design/persistent-cache.md) independently of download completion.
 
-- `src/qmt_rpyc/contracts/`: pure Python requests and results grouped by business capability; operation registry and schema generation.
-- `src/qmt_rpyc/client/`: explicit `QmtClient` and typed capability groups, download handles and read-only diagnostics.
-- `src/qmt_rpyc/transport/`: socket authentication, RPyC connection, JSON codec and correlated messages.
-- `src/qmt_rpyc/server/`: RPC entry, operation dispatch, downloads, health and process lifecycle.
-- `src/qmt_rpyc/adapters/`: typed provider interfaces and adapter registry; `bigqmt/` owns the Windows named-pipe bridge, strategy generator, translation and connection lifecycle.
-- `src/qmt_rpyc/storage/`: query-driven SQLite persistent cache, coverage evidence and local adjustment derivation.
-- `tests/`: portable tests with a synthetic BigQMT bridge; opt-in live tests.
-- `scripts/`: setup, verification, strategy build, schema export and read-only benchmarking.
+## API and strategy changes
+
+- Preserve the shipped [contract](src/qmt_rpyc/contracts/operations.py). Even adding an optional field changes the hash and [breaks compatibility](docs/versioning.md).
+- Use frozen dataclasses for contracts and keep `__init__.py` for exports. Follow the [import boundaries](tests/test_architecture.py).
+- Translate native fields inside the adapter. Return public models through [typed providers](src/qmt_rpyc/adapters/interfaces.py).
+- Verify broker APIs against the deployed QMT build and local code. Do not consult public Xuntou API docs. Mark unverified behavior as unknown.
+- Keep [diagnostics](docs/api/debug.md) authenticated, opt-in and separate from the public API. Only allowlisted read-only QMT methods may run via diagnostics.
+- Edit the [strategy modules](src/qmt_rpyc/adapters/bigqmt/strategy.py) in UTF-8. The generated GBK file must run on QMT's Python 3.6. Check syntax and encoding with `python scripts/build_bigqmt_strategy.py --output <path>`.
 
 ## Setup, Run, and Test Commands
 
-Client / portable development setup:
+### Portable tests on macOS or Linux
 
 ```bash
-scripts/setup.sh
+bash scripts/setup.sh
 source .venv/bin/activate
-pip install -e ".[server,dev]"
+python -m pip install -e ".[server,dev]"
+python -m pytest tests/ -v -m "not live"
 ```
 
-Windows server setup and startup:
+Cover fixes with regression tests using the synthetic bridge in `tests/fixtures.py`. `bash scripts/test.sh` runs the client subset. Live tests require `QMT_RPYC_LIVE=1` and a configured client profile. `QMT_RPYC_PROFILE` defaults to `default`. Report Windows and live QMT checks separately.
+
+### Windows server
+
+Source setup initializes `.env` and checks the local QMT bridge.
 
 ```bat
 scripts\setup.bat
 .venv\Scripts\qmt-rpyc-server.exe --config .env start
 ```
 
-Common test commands:
+[Managed installs](docs/design/software-update.md) use `install.ps1` online or `install-server.bat` from the ZIP. [CI](.github/workflows/ci.yml) tests migration and rollback in `windows-install`.
 
-```bash
-python -m pytest tests/ -v -m "not live"
-python -m pytest tests/test_service.py -v
-python -m pytest tests/test_live_integration.py -v
-bash scripts/test.sh
-```
+## Coding style
 
-`scripts/test.sh` runs the portable client-oriented subset. Live tests are opt-in via `QMT_RPYC_LIVE=1` and use the client profile named by `QMT_RPYC_PROFILE` (default: `default`). They can run from Linux/macOS without a local QMT installation; connection failures fail once enabled.
+- Use the simplest clear solution for current requirements. Extract shared logic when it repeats. Avoid speculative abstractions and premature optimization.
+- Treat existing objects as immutable. Return a new object for each update.
+- Organize modules by domain. Aim for 200–400 lines per file and keep files under 800 lines. Keep functions under 50 lines and use early returns to limit nesting to four levels.
+- Validate user input, file contents and API responses at system boundaries. Use existing schemas and reject invalid data early with a clear error.
+- Handle errors explicitly. Give users actionable messages and log diagnostic context on the server. Never silently discard errors.
+- Use descriptive names. In Python, use `snake_case` for functions and variables, `PascalCase` for classes and `UPPER_SNAKE_CASE` for constants. Prefer `is`, `has`, `should` or `can` prefixes for booleans. In other languages, follow the language's naming conventions.
+- Use named constants or configuration settings for thresholds, delays and limits.
+- Preserve CRLF in `.bat` and `.cmd` files.
 
-Important helpers:
+## Repository conventions
 
-| Path | Purpose |
-|---|---|
-| `qmt-rpyc-server init / check / qmt generate` | Initializes configuration, checks the local BigQMT pipe environment, and generates the GBK Python 3.6 bridge strategy without requiring RPC. |
-| `scripts/build_bigqmt_strategy.py` | Generates the standalone BigQMT bridge strategy for release bundles. |
-| `scripts/setup.bat` | Creates the Windows server environment, installs dependencies, and runs the environment check. |
-| `scripts/setup.sh` | Creates a cross-platform virtual environment. |
-
-## Architecture and Data Flow
-
-`qmt-rpyc-server start` runs in the background by default; use `--foreground` for console debugging. Each Python environment manages one local process through `stop`, `restart`, and `status`. Both CLI `update` commands upgrade locally, reject editable installs, drain a running service, and leave it stopped while printing next steps.
-
-`server/main.py` composes typed providers, persistent cache decoration, task manager, dispatcher and authenticated RPyC service. RPC starts independently of background bridge connection attempts. `service.py` exposes contract negotiation and JSON operation calls, plus a separately gated diagnostic RPC.
-
-`contracts/operations.py` fixes the 24 public operations. Public requests/results are frozen dataclasses grouped by domain; protocol versions belong to metadata, not import paths. Contracts never depend on transport, client, server or adapters. The client never imports server or adapters. `__init__.py` contains exports only.
-
-Adapters return public models directly; native names and transformations remain inside the selected adapter (`bigqmt`, selectable via `QMT_RPYC_ADAPTER`). BigQMT strategy artifacts must use GBK and Python 3.6-compatible source (`ast.parse(..., feature_version=(3, 6))`); the external service runs on Python 3.9+. The explicitly enabled `QMT_RPYC_DEBUG=1` diagnostic entry may invoke allowlisted read-only strategy/bridge diagnostics outside the operation registry; it is authenticated, off by default, and not a stable application contract. `adapters/interfaces.py` is the replacement seam, not generic string invocation.
-
-Keep bounded concurrent batch execution (500 distinct codes maximum, per-item errors, input order). Non-idempotent requests never retry after an unknown outcome. Public callback/event delivery is outside the contract. See `docs/design/architecture.md` and `docs/api/contract.md`.
-
-Keep design decisions, their tradeoffs and current mechanisms together in one
-document per topic under `docs/design/`; do not maintain separate ADR files.
-README provides usage entry points, API docs describe caller-visible behavior,
-`CONTEXT.md` defines terms, and `CHANGELOG.md` retains release history. Link to
-authoritative definitions instead of repeating mutable versions or schemas.
-
-## Runtime Constraints and Configuration
-
-- Both client and server support Python 3.9+ (64-bit Python 3.9+ on Windows for the server).
-- The BigQMT strategy file runs inside full QMT's embedded Python 3.6 runtime and must remain GBK-encoded.
-- Runtime API exposure is fixed by `src/qmt_rpyc/contracts/operations.py`; shipped contracts are immutable.
-- Diagnostic discovery does not guarantee JSON transport compatibility. Native callbacks cannot be passed through the debug JSON interface.
-- Production deployment is confined to a trusted internal LAN. It authenticates clients with the shared `QMT_RPYC_AUTH_KEY`; TLS and mTLS are optional via `QMT_RPYC_TLS_*` variables and perform per-connection handshakes in worker threads.
-- Each server instance is dedicated to one person's QMT deployment and securities account environment. Possession of `QMT_RPYC_AUTH_KEY` grants full trust within that server instance; per-client authorization and multi-tenant isolation are out of scope.
-- Source setup/start scripts explicitly use the repository `.env`; the managed Windows installation defaults to `%LOCALAPPDATA%\qmt-rpyc\config.env`. Use `qmt-rpyc-server --config PATH init` for other locations. Server environment variables override the selected config. Never commit authentication keys, account IDs, certificates, local QMT paths, or logs.
-- Authentication uses an HMAC-SHA256 server challenge before RPyC startup, with per-IP failure throttling.
-
-## Coding Style and Naming
-
-Use four-space indentation. Follow existing Python naming: `snake_case` for functions and variables, `PascalCase` for classes, and `UPPER_SNAKE_CASE` for constants. Prefer focused modules, small functions, early returns, immutable updates, explicit boundary validation, named constants, and detailed server-side error logging. Do not silently swallow errors.
-
-No formatter or linter is configured, so match neighboring code and keep imports orderly. Preserve CRLF endings in `.bat` and `.cmd` files as required by `.gitattributes`.
-
-## Testing Guidelines
-
-Name files `test_<area>.py` and tests `test_<behavior>`. Add focused regression coverage for bug fixes and use the synthetic BigQMT bridge fixtures in `tests/fixtures.py` unless real QMT behavior is specifically under test. `tests/conftest.py` adds the repository root and `src` to `sys.path`. All non-live tests run on Python 3.9+ with `.[server,dev]` without external native SDKs. No coverage threshold is currently enforced.
-
-`QmtClient.self_test()` probes read-only typed capabilities; unavailable capabilities or missing account inputs skip. Live tests require an explicit `QMT_RPYC_LIVE=1` and a configured client profile.
-
-## Commit and Pull Request Guidelines
-
-Use concise Conventional Commit subjects matching recent history: `feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, or `chore:`. Keep each commit scoped to one logical change. Pull requests should explain motivation and behavior changes, list commands run, link relevant issues or design documents, and identify Windows/QMT-specific validation. Include logs or screenshots only when they clarify runtime behavior.
-
-## Release Process
-
-Versions are defined in `src/qmt_rpyc/version.py` and tags use the matching
-`v<version>` form, for example `0.9.2` and `v0.9.2`. Python package
-versions and release tags are immutable: never reuse a published version or
-move an existing release tag.
-
-Before creating a release:
-
-1. Start from an up-to-date `master` branch with no unrelated worktree
-   changes.
-2. Review the complete diff and scan tracked files and the built wheel/sdist
-   for authentication keys, account IDs, certificates, local QMT paths, logs,
-   and other local environment data.
-3. Update `src/qmt_rpyc/version.py`, `CHANGELOG.md`, the online installer
-   release pin `QMT_RPYC_VERSION` in `install-server.bat`, and version-specific
-   examples in `README.md` and `README.en.md`.
-4. Run `python -m pytest tests/ -v -m "not live"`. Live tests skip unless explicitly enabled,
-   but the portable and mocked suites must pass.
-5. Build into a clean temporary directory with `python -m build --outdir
-   <temp-dir>`, run `python -m twine check <temp-dir>/*`, install the wheel in
-   a fresh virtual environment, and smoke-test both `qmt-rpyc-client` and
-   `qmt-rpyc-server` help/version commands.
-6. Commit the release preparation with a scoped Conventional Commit, create
-   the matching annotated tag, then push the commit and tag.
+- Each instance is for one user on a trusted LAN. The [shared key](SECURITY.md) grants full access, including trading. Keep real keys, account IDs, certificates, local QMT paths and logs out of Git and release artifacts.
+- Use both READMEs for quickstarts, [setup](docs/setup.md) and [usage](docs/usage.md) for walkthroughs, `docs/api/` for caller behavior and `CONTEXT.md` for terms. Keep decisions, tradeoffs and implementation in one `docs/design/` page per topic. Link to authoritative definitions of versions and schemas.
+- Use one Conventional Commit per logical change. Explain changes and tests in PRs.
+- Follow the [release checklist](docs/versioning.md#发布检查). Never reuse a published version or move a release tag.
