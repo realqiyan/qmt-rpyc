@@ -1,5 +1,5 @@
 #!/bin/sh
-# Source in Bash or Zsh to make the command available in the current terminal.
+# Run in the current Bash or Zsh session so the command is immediately available.
 # Keep pip settings, working directory and shell options local to this subshell.
 qmt_rpyc_prepare_client() (
     root="$HOME/.local/share/qmt-rpyc-client"
@@ -71,5 +71,5 @@ if qmt_rpyc_prepare_client; then
     echo 'Ready. For a first connection, run qmt-rpyc-client init.'
 else
     unset -f qmt_rpyc_prepare_client
-    return 1 2>/dev/null || exit 1
+    false  # Pass on failure without explicitly exiting the calling shell.
 fi

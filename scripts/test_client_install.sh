@@ -17,7 +17,19 @@ cp "$QMT_RPYC_CLIENT_CONFIG" "$scratch/original.toml"
 original_python=$(command -v python3)
 original_server=$(command -v qmt-rpyc-server || true)
 original_path=$PATH
-source ./install-client.sh
+installer=$(cat ./install-client.sh)
+venv="$HOME/.local/share/qmt-rpyc-client/venv"
+mkdir -p "$venv/bin"
+ln -s /usr/bin/false "$venv/bin/python"
+if eval "$installer"; then
+    echo 'Accepted a directory without pyvenv.cfg' >&2
+    exit 1
+fi
+test "$original_path" = "$PATH"
+test ! -f "$HOME/.bashrc"
+test "$(cat "$HOME/.zshrc")" = '# preserve'
+rm "$venv/bin/python"
+eval "$installer"
 bin="$HOME/.local/share/qmt-rpyc-client/bin"
 test "$(command -v qmt-rpyc-client)" = "$bin/qmt-rpyc-client"
 test "$(command -v python3)" = "$original_python"
@@ -27,7 +39,7 @@ grep -q 'market.get_ticks' "$scratch/operation.json"
 qmt-rpyc-client profile list | grep -q 'office'
 
 first_path=$PATH
-source ./install-client.sh
+eval "$installer"
 test "$first_path" = "$PATH"
 cmp "$QMT_RPYC_CLIENT_CONFIG" "$scratch/original.toml"
 if [ -n "${ZSH_VERSION:-}" ]; then

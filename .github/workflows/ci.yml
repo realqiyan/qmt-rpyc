@@ -69,6 +69,8 @@ jobs:
       - run: qmt-rpyc-client --help
       - name: Install and update the standalone client in Zsh
         run: zsh -f scripts/test_client_install.sh
+      - name: Check the built-in macOS Bash client installer
+        run: /bin/bash scripts/test_client_install.sh
 
   build:
     name: Build distributions

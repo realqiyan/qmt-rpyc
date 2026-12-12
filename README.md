@@ -11,7 +11,7 @@
 **客户端 · macOS / Linux**（Bash 或 Zsh）
 
 ```bash
-source <(curl -fsSL https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install-client.sh)
+eval "$(curl -fsSL https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install-client.sh)"
 ```
 
 **客户端 · Windows**（PowerShell）

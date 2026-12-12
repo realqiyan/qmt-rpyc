@@ -11,7 +11,7 @@ Use Python 3.9+ with venv and pip. Pick one command for each machine and repeat 
 **Client on macOS or Linux** (Bash or Zsh)
 
 ```bash
-source <(curl -fsSL https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install-client.sh)
+eval "$(curl -fsSL https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install-client.sh)"
 ```
 
 **Client on Windows** (PowerShell)

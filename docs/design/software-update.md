@@ -12,7 +12,7 @@ Windows 的 console-script 启动器在执行期间可能无法被 pip 替换。
 
 [macOS / Linux 脚本](https://github.com/realqiyan/qmt-rpyc/blob/master/install-client.sh)和 [Windows 脚本](https://github.com/realqiyan/qmt-rpyc/blob/master/install-client.ps1)分别在 `~/.local/share/qmt-rpyc-client` 和 `%LOCALAPPDATA%\qmt-rpyc-client` 下管理 `venv` 和 `bin`。首次从 PyPI 安装最新兼容稳定版。再次运行时调用该环境的 `python -I -m qmt_rpyc.cli.client update`。脚本在检查依赖和 CLI 版本后注册入口，保留原有 `client.toml`。
 
-用户 PATH 只加入含 `qmt-rpyc-client` 的 `bin`。在 Bash 或 Zsh 中用 `source` 执行，使入口在当前终端立即生效。脚本同时为 Zsh 的 `.zshrc`，或 Bash 的 `.bashrc` 和登录配置文件添加可重复加载的 PATH 设置。Windows 写入当前用户 PATH，独立客户端优先于托管服务附带的同名命令。只有托管服务时，其自带客户端仍与服务共用版本，执行该入口的 `update` 也会升级服务。
+用户 PATH 只加入含 `qmt-rpyc-client` 的 `bin`。Bash 和 Zsh 在当前终端中执行下载的脚本，使命令立即可用。脚本同时为 Zsh 的 `.zshrc`，或 Bash 的 `.bashrc` 和登录配置文件添加可重复加载的 PATH 设置。Windows 写入当前用户 PATH，独立客户端优先于托管服务附带的同名命令。只有托管服务时，其自带客户端仍与服务共用版本，执行该入口的 `update` 也会升级服务。
 
 独立环境避免将服务或应用项目一同升级。代价是额外的磁盘占用，且使用 `import qmt_rpyc` 的项目仍需在各自的依赖中声明 `qmt-rpyc`。独立客户端原地更新，服务端的 `rollback` 只管理服务环境。
 
