@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-12-12
+
+- Keep the public contract and BigQMT bridge compatibility identifiers at 10.
+- Isolate configuration, logging, authentication throttling, RPC dispatch and
+  connection counts per launch or listener. Release the cache and bridge even
+  if another resource fails to close.
+- Keep in-flight replies through shutdown and handle a closed client socket
+  after draining without suppressing errors on active connections.
+- Preserve declared union order in codec caches. Use one Shanghai market day
+  definition for provider evidence and persistent cache freshness.
+
 ## [0.10.4] - 2026-12-12
 
 - Return the existing per-item error `NOT_FOUND` from `instruments.get_details`
