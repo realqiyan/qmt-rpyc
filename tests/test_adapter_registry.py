@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from qmt_rpyc.adapters import registry
-from qmt_rpyc.server.main import _load_config, _validate_config
+from qmt_rpyc.server.config import load_config, validate_config
 
 
 def test_default_and_unknown_adapter():
@@ -31,10 +31,10 @@ assert 'qmt_rpyc.adapters.bigqmt.connection' not in sys.modules
 
 def test_environment_and_config_validation(monkeypatch, tmp_path):
     monkeypatch.setenv('QMT_RPYC_ADAPTER', 'missing')
-    cfg = _load_config(tmp_path / 'absent.env')
+    cfg = load_config(tmp_path / 'absent.env')
     assert cfg['adapter'] == 'missing'
     with pytest.raises(ValueError, match='Unknown QMT_RPYC_ADAPTER'):
-        _validate_config(cfg)
+        validate_config(cfg)
 
 
 def test_switch_uses_selected_package_for_every_component(monkeypatch):

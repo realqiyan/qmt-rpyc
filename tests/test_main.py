@@ -3,7 +3,8 @@ import threading
 
 import pytest
 
-from qmt_rpyc.server.main import _validate_config, start_server
+from qmt_rpyc.server.config import validate_config
+from qmt_rpyc.server.main import start_server
 
 
 def _config(**overrides):
@@ -31,18 +32,18 @@ def _config(**overrides):
 
 def test_config_requires_nonempty_auth_unless_explicitly_insecure():
     with pytest.raises(ValueError, match="QMT_RPYC_AUTH_KEY"):
-        _validate_config(_config(auth_key=None))
+        validate_config(_config(auth_key=None))
 
-    _validate_config(_config(auth_key=None, allow_insecure=True))
-    _validate_config(_config(auth_key="short"))
+    validate_config(_config(auth_key=None, allow_insecure=True))
+    validate_config(_config(auth_key="short"))
 
     with pytest.raises(ValueError, match="must be non-empty"):
-        _validate_config(_config(auth_key=""))
+        validate_config(_config(auth_key=""))
 
 
 def test_config_requires_complete_tls_pair():
     with pytest.raises(ValueError, match="configured together"):
-        _validate_config(_config(tls_keyfile="server.key"))
+        validate_config(_config(tls_keyfile="server.key"))
 
 
 @pytest.mark.parametrize('debug_enabled', [False, True])

@@ -3,7 +3,14 @@ import json
 import os
 from pathlib import Path
 
+from qmt_rpyc.adapters.bigqmt.bridge_queue import MAX_WAIT_SECONDS
+from qmt_rpyc.adapters.bigqmt.transport import DEFAULT_REQUEST_TIMEOUT
+from qmt_rpyc.adapters.bigqmt.winpipe import DEFAULT_PIPE, pipe_path
 from qmt_rpyc.adapters.registry import DEFAULT_ADAPTER, select_adapter
+
+
+DEFAULT_PORT = 18812
+DEFAULT_WORKERS = 8
 
 
 def default_server_dir():
@@ -21,11 +28,11 @@ def env_defaults():
     """Runtime defaults; init deliberately writes a loopback host by default."""
     return {
         "QMT_RPYC_HOST": "0.0.0.0",
-        "QMT_RPYC_PORT": "18812",
+        "QMT_RPYC_PORT": str(DEFAULT_PORT),
         "QMT_RPYC_AUTH_KEY": "",
         "QMT_RPYC_ADAPTER": DEFAULT_ADAPTER,
-        "QMT_RPYC_BIGQMT_PIPE": "qmt_rpyc_bridge_v1",
-        "QMT_RPYC_BIGQMT_TIMEOUT": "30",
+        "QMT_RPYC_BIGQMT_PIPE": DEFAULT_PIPE,
+        "QMT_RPYC_BIGQMT_TIMEOUT": str(DEFAULT_REQUEST_TIMEOUT),
         "QMT_RPYC_CACHE_PATH": "",
         "QMT_RPYC_CACHE_SOURCE": "",
         "QMT_RPYC_CACHE_POLICIES": "{}",
@@ -39,7 +46,7 @@ def env_defaults():
         "QMT_HEARTBEAT_TIMEOUT": "5",
         "QMT_HEARTBEAT_MAX_FAILURES": "3",
         "QMT_RECONNECT_MAX_ATTEMPTS": "0",
-        "QMT_BATCH_MAX_WORKERS": "8",
+        "QMT_BATCH_MAX_WORKERS": str(DEFAULT_WORKERS),
         "QMT_RPYC_LOG_DIR": str(default_server_dir() / "logs"),
     }
 
@@ -48,16 +55,17 @@ def valid_auth_key(value):
     return isinstance(value, str) and bool(value.strip()) and value != "your-secret-key-here"
 
 
-def read_env(path):
+def read_env(path, *, override=True):
     path = Path(path)
     if not path.exists():
         return {}
     try:
-        from dotenv import dotenv_values
-        return {
-            key: value for key, value in dotenv_values(str(path)).items()
-            if value is not None
-        }
+        from dotenv.main import DotEnv
+
+        # Runtime interpolation must prefer environment variables, just like
+        # load_dotenv(override=False), without exporting file contents.
+        parsed = DotEnv(str(path), override=override).dict()
+        return {key: value for key, value in parsed.items() if value is not None}
     except ImportError:
         values = {}
         for line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -104,10 +112,8 @@ def _integer(values, name, minimum, maximum=None):
     return value
 
 
-def _env_bool(name, default=False):
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
+def _env_bool(values, name):
+    raw = values[name]
     normalized = raw.strip().lower()
     if normalized in ("1", "true", "yes", "on"):
         return True
@@ -116,30 +122,43 @@ def _env_bool(name, default=False):
     raise ValueError(f"{name} must be a boolean, got {raw!r}")
 
 
-def load_config(config_path=None):
-    from dotenv import load_dotenv
-    path = Path(config_path) if config_path else default_config_path()
-    load_dotenv(str(path), override=False)
+def effective_values(path, overrides=None):
+    """Resolve one launch without leaking file values into later commands."""
     values = env_defaults()
-    values.update(os.environ)
+    # Preserve None for absent credentials, distinct from explicitly empty strings.
+    for name in ("QMT_RPYC_AUTH_KEY", "QMT_RPYC_TLS_KEY", "QMT_RPYC_TLS_CERT", "QMT_RPYC_TLS_CA"):
+        values[name] = None
+    disabled = os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in {"1", "true", "t", "yes", "y"}
+    if not disabled:
+        values.update(read_env(path, override=False))
+    if overrides:
+        values.update(overrides)
+    values.update({key: value for key, value in os.environ.items() if key.startswith("QMT_")})
+    return values
+
+
+def load_config(config_path=None):
+    path = Path(config_path) if config_path else default_config_path()
+    values = effective_values(path)
     # Legacy keys (QMT_PATH, QMT_SESSION_ID, QMT_XTQUANT_PATH) in older
     # config.env files are accepted silently for smooth upgrades.
     return {
         "host": values["QMT_RPYC_HOST"],
         "port": _integer(values, "QMT_RPYC_PORT", 1, 65535),
-        "auth_key": os.environ.get("QMT_RPYC_AUTH_KEY"),
-        "allow_insecure": _env_bool("QMT_RPYC_ALLOW_INSECURE"),
-        "debug": _env_bool("QMT_RPYC_DEBUG"),
+        "auth_key": values["QMT_RPYC_AUTH_KEY"],
+        "allow_insecure": _env_bool(values, "QMT_RPYC_ALLOW_INSECURE"),
+        "debug": _env_bool(values, "QMT_RPYC_DEBUG"),
         "cache_path": values["QMT_RPYC_CACHE_PATH"],
         "cache_source": values["QMT_RPYC_CACHE_SOURCE"],
         "cache_policies": values["QMT_RPYC_CACHE_POLICIES"],
         "adapter": values["QMT_RPYC_ADAPTER"],
         "bigqmt_pipe": values["QMT_RPYC_BIGQMT_PIPE"],
-        "bigqmt_timeout": _integer(values, "QMT_RPYC_BIGQMT_TIMEOUT", 1, 120),
+        "bigqmt_timeout": _integer(values, "QMT_RPYC_BIGQMT_TIMEOUT", 1, MAX_WAIT_SECONDS),
         "qmt_account_id": values["QMT_ACCOUNT_ID"],
-        "tls_keyfile": os.environ.get("QMT_RPYC_TLS_KEY"),
-        "tls_certfile": os.environ.get("QMT_RPYC_TLS_CERT"),
-        "tls_ca_certs": os.environ.get("QMT_RPYC_TLS_CA"),
+        "tls_keyfile": values["QMT_RPYC_TLS_KEY"],
+        "tls_certfile": values["QMT_RPYC_TLS_CERT"],
+        "tls_ca_certs": values["QMT_RPYC_TLS_CA"],
+        "batch_workers": _integer(values, "QMT_BATCH_MAX_WORKERS", 1),
         "log_dir": values["QMT_RPYC_LOG_DIR"],
         "config_path": str(path),
         "heartbeat_interval": _integer(values, "QMT_HEARTBEAT_INTERVAL", 1),
@@ -149,13 +168,19 @@ def load_config(config_path=None):
     }
 
 
+def batch_workers(cfg):
+    # Direct start_server callers can supply a partial configuration.
+    key = "QMT_BATCH_MAX_WORKERS"
+    raw = cfg["batch_workers"] if "batch_workers" in cfg else os.environ.get(key, DEFAULT_WORKERS)
+    return _integer({key: raw}, key, 1)
+
+
 def validate_config(cfg):
     from qmt_rpyc.storage.policy import StorageConfig
     StorageConfig.from_config(cfg, default_server_dir())
     adapter = select_adapter(cfg.get("adapter", DEFAULT_ADAPTER))
     if adapter.name == "bigqmt":
-        from qmt_rpyc.adapters.bigqmt.winpipe import pipe_path
-        pipe_path(cfg.get("bigqmt_pipe", "qmt_rpyc_bridge_v1"))
+        pipe_path(cfg.get("bigqmt_pipe", DEFAULT_PIPE))
     auth_key = cfg.get("auth_key")
     if not valid_auth_key(auth_key) and not cfg.get("allow_insecure", False):
         raise ValueError(

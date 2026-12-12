@@ -6,11 +6,15 @@ import socket
 import sys
 from pathlib import Path
 
+from qmt_rpyc.adapters.bigqmt.transport import DEFAULT_REQUEST_TIMEOUT
+from qmt_rpyc.adapters.bigqmt.winpipe import DEFAULT_PIPE
 from qmt_rpyc.adapters.registry import DEFAULT_ADAPTER, select_adapter
 from qmt_rpyc.server.config import (
     default_server_dir,
-    load_config as _load_config,
-    validate_config as _validate_config,
+    batch_workers,
+    load_config,
+    valid_auth_key,
+    validate_config,
 )
 from qmt_rpyc.server.logging_config import setup_logging
 from qmt_rpyc.server.redaction import mask_account
@@ -104,13 +108,12 @@ def _print_startup_info(cfg, cm):
 
 
 def start_server(cfg, tls=None, runtime=None):
-    _validate_config(cfg)
+    validate_config(cfg)
     logger.info("Starting qmt-rpyc server %s", __version__)
     cfg = dict(cfg)
-    auth_key = cfg.get("auth_key")
-    if (not isinstance(auth_key, str) or not auth_key.strip()
-            or auth_key == "your-secret-key-here"):
+    if not valid_auth_key(cfg.get("auth_key")):
         cfg["auth_key"] = None
+    workers = batch_workers(cfg)
     host = cfg["host"]
     port = cfg["port"]
     auth_key = cfg["auth_key"]
@@ -142,8 +145,8 @@ def start_server(cfg, tls=None, runtime=None):
             heartbeat_timeout=cfg["heartbeat_timeout"],
             heartbeat_max_failures=cfg["heartbeat_max_failures"],
             reconnect_max_attempts=cfg["reconnect_max_attempts"],
-            pipe_name=cfg.get('bigqmt_pipe', 'qmt_rpyc_bridge_v1'),
-            request_timeout=cfg.get('bigqmt_timeout', 30),
+            pipe_name=cfg.get('bigqmt_pipe', DEFAULT_PIPE),
+            request_timeout=cfg.get('bigqmt_timeout', DEFAULT_REQUEST_TIMEOUT),
         )
         dm = DownloadTaskManager(max_workers=2)
 
@@ -152,9 +155,6 @@ def start_server(cfg, tls=None, runtime=None):
         XtquantService._download_mgr = dm
         XtquantService._active_clients = 0
         XtquantService._request_gate = runtime.gate if runtime else None
-        workers = int(os.environ.get('QMT_BATCH_MAX_WORKERS', '8'))
-        if workers < 1:
-            raise ValueError('QMT_BATCH_MAX_WORKERS must be positive')
         from qmt_rpyc.storage.policy import StorageConfig
         from qmt_rpyc.storage.repository import Repository
         from qmt_rpyc.storage.providers import decorate
@@ -224,8 +224,8 @@ def start_server(cfg, tls=None, runtime=None):
 
 
 def main(config_path=None, verbose=False, runtime=None):
-    cfg = _load_config(config_path)
-    _validate_config(cfg)
+    cfg = load_config(config_path)
+    validate_config(cfg)
     console = True if runtime is None else getattr(runtime, "foreground", True)
     setup_logging(cfg["log_dir"], verbose=verbose, console=console)
     _enable_crash_log(cfg["log_dir"])

@@ -10,6 +10,9 @@ from .bridge_queue import BRIDGE_VERSION, MAX_WAIT_SECONDS, RESPONSE_LIMIT, wire
 from .winpipe import DEFAULT_PIPE, MAX_CONNECTIONS, PipeClient, pipe_path
 
 
+DEFAULT_REQUEST_TIMEOUT = 30
+
+
 class BridgeCapacityError(ProviderError):
     def __init__(self):
         super().__init__('SOURCE_ERROR', '', 'BigQMT bridge capacity wait expired')
@@ -30,7 +33,7 @@ def _validate_timeout(value, upper=None):
 
 
 class PipeTransport:
-    def __init__(self, name=DEFAULT_PIPE, timeout=30, exchange_fn=None):
+    def __init__(self, name=DEFAULT_PIPE, timeout=DEFAULT_REQUEST_TIMEOUT, exchange_fn=None):
         pipe_path(name)
         _validate_timeout(timeout, upper=MAX_WAIT_SECONDS)
         self.name, self.timeout = name, timeout

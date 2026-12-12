@@ -37,6 +37,7 @@ def test_environment_overrides_file_without_rewriting_it(clean_env, tmp_path, mo
 
 @pytest.mark.parametrize('name,value', [
     ('QMT_RPYC_PORT', '0'),
+    ('QMT_BATCH_MAX_WORKERS', '0'),
     ('QMT_RPYC_BIGQMT_TIMEOUT', '121'),
     ('QMT_HEARTBEAT_INTERVAL', '0'),
     ('QMT_RPYC_DEBUG', 'maybe'),
@@ -65,3 +66,56 @@ def test_missing_optional_credentials_remain_none(clean_env, tmp_path):
     loaded = config.load_config(tmp_path / 'absent.env')
     assert loaded['auth_key'] is None
     assert loaded['tls_keyfile'] is None and loaded['tls_certfile'] is None
+
+
+def test_server_config_is_local_to_one_launch(clean_env, tmp_path, monkeypatch):
+    first, second = tmp_path / 'a.env', tmp_path / 'b.env'
+    first.write_text(
+        'QMT_RPYC_HOST=from-file\nQMT_RPYC_CACHE_SOURCE=${QMT_RPYC_HOST}\n'
+        'QMT_RPYC_PORT=22110\nQMT_RPYC_DEBUG=yes\nQMT_RPYC_AUTH_KEY=synthetic\n'
+        'QMT_BATCH_MAX_WORKERS=3\nUNRELATED=ignored\n', encoding='utf-8',
+    )
+    second.write_text('QMT_RPYC_PORT=22111\n', encoding='utf-8')
+    monkeypatch.setenv('QMT_RPYC_HOST', 'from-env')
+    original = dict(os.environ)
+    a = config.load_config(first)
+    b = config.load_config(second)
+    assert dict(os.environ) == original
+    assert a['cache_source'] == 'from-env'
+    assert (a['port'], a['debug'], a['batch_workers']) == (22110, True, 3)
+    assert (b['port'], b['debug'], b['batch_workers']) == (22111, False, 8)
+    assert a['auth_key'] == 'synthetic' and b['auth_key'] is None
+
+
+def test_failed_load_does_not_change_the_next_launch(clean_env, tmp_path):
+    path = tmp_path / 'config.env'
+    path.write_text('QMT_RPYC_PORT=0\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='QMT_RPYC_PORT'):
+        config.load_config(path)
+    path.write_text('QMT_RPYC_PORT=12345\n', encoding='utf-8')
+    assert config.load_config(path)['port'] == 12345
+
+
+def test_effective_values_snapshot_explicit_overrides_without_mutating_files(clean_env, tmp_path, monkeypatch):
+    path = tmp_path / 'config.env'
+    path.write_text('QMT_BATCH_MAX_WORKERS=3\nQMT_RPYC_PORT=20101\n', encoding='utf-8')
+    saved = {'QMT_RPYC_PORT': '20102'}
+    assert config.effective_values(path, saved)['QMT_RPYC_PORT'] == '20102'
+    cfg = config.load_config(path)
+    monkeypatch.setenv('QMT_RPYC_PORT', '20103')
+    monkeypatch.setenv('QMT_BATCH_MAX_WORKERS', '6')
+    assert config.effective_values(path, saved)['QMT_RPYC_PORT'] == '20103'
+    assert config.batch_workers(cfg) == 3
+    assert config.batch_workers({}) == 6
+    assert config.load_config(path)['batch_workers'] == 6
+    assert saved == {'QMT_RPYC_PORT': '20102'}
+
+
+def test_disabled_dotenv_skips_file_but_keeps_environment(clean_env, tmp_path, monkeypatch):
+    path = tmp_path / 'config.env'
+    path.write_text('QMT_RPYC_PORT=10101\nQMT_RPYC_DEBUG=1\n', encoding='utf-8')
+    monkeypatch.setenv('PYTHON_DOTENV_DISABLED', 'true')
+    monkeypatch.setenv('QMT_RPYC_PORT', '10102')
+    cfg = config.load_config(path)
+    assert cfg['port'] == 10102
+    assert not cfg['debug']

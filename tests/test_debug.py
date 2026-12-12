@@ -74,14 +74,14 @@ def test_debug_cli_uses_raw_client_and_json_arguments(monkeypatch, capsys):
 
 
 def test_config_debug_switch_is_explicit_and_validated(monkeypatch, tmp_path):
-    from qmt_rpyc.server.main import _load_config
+    from qmt_rpyc.server.config import load_config
     monkeypatch.delenv('QMT_RPYC_DEBUG', raising=False)
-    assert not _load_config(tmp_path / 'absent.env')['debug']
+    assert not load_config(tmp_path / 'absent.env')['debug']
     monkeypatch.setenv('QMT_RPYC_DEBUG', '1')
-    assert _load_config(tmp_path / 'absent.env')['debug']
+    assert load_config(tmp_path / 'absent.env')['debug']
     monkeypatch.setenv('QMT_RPYC_DEBUG', 'typo')
     with pytest.raises(ValueError, match='boolean'):
-        _load_config(tmp_path / 'absent.env')
+        load_config(tmp_path / 'absent.env')
 
 
 def test_debug_handler_is_wired_only_by_explicit_startup_config(monkeypatch):

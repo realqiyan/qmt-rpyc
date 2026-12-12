@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from qmt_rpyc.adapters.errors import ProviderError
 
-from .transport import BridgeCapacityError, PipeTransport
+from .transport import DEFAULT_REQUEST_TIMEOUT, BridgeCapacityError, PipeTransport
 from .winpipe import DEFAULT_PIPE
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ def _is_connection_unavailable(exc):
 class ConnectionManager:
     def __init__(self, path='', session_id=1, account_id='', heartbeat_interval=30,
                  heartbeat_timeout=5, heartbeat_max_failures=3, reconnect_max_attempts=0,
-                 pipe_name=DEFAULT_PIPE, request_timeout=30, transport=None):
+                 pipe_name=DEFAULT_PIPE, request_timeout=DEFAULT_REQUEST_TIMEOUT, transport=None):
         # Common constructor arguments do not imply dependence on QMT userdata,
         # an SDK session or an account. The owned read-only bridge needs none.
         self.transport = transport or PipeTransport(pipe_name, request_timeout)

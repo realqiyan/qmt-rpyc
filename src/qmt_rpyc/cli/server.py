@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from qmt_rpyc import QmtClient, processes
+from qmt_rpyc.adapters.bigqmt.winpipe import DEFAULT_PIPE, pipe_path
 from qmt_rpyc.adapters.registry import ADAPTERS, DEFAULT_ADAPTER, select_adapter
 from qmt_rpyc.cli.common import (
     ArgumentParser,
@@ -18,8 +19,9 @@ from qmt_rpyc.cli.common import (
     emit_interrupted,
 )
 from qmt_rpyc.server.config import (
+    DEFAULT_PORT,
     default_server_dir as server_dir,
-    env_defaults,
+    effective_values,
     read_env as _read_env,
     valid_auth_key,
     write_env as _write_env,
@@ -63,7 +65,7 @@ def _masked_summary(values):
         "host": values.get("QMT_RPYC_HOST"),
         "port": values.get("QMT_RPYC_PORT"),
         "adapter": values.get("QMT_RPYC_ADAPTER", DEFAULT_ADAPTER),
-        "bigqmt_pipe": values.get("QMT_RPYC_BIGQMT_PIPE", "qmt_rpyc_bridge_v1"),
+        "bigqmt_pipe": values.get("QMT_RPYC_BIGQMT_PIPE", DEFAULT_PIPE),
         "account": account or "(managed by QMT strategy)",
         "auth_key": "set" if values.get("QMT_RPYC_AUTH_KEY") else "missing",
     }
@@ -75,27 +77,6 @@ def _next_command(args, command):
         parts.extend(["--config", str(config_path(args.config))])
     parts.append(command)
     return subprocess.list2cmdline(parts)
-
-
-def _effective_values(path, overrides=None):
-    """Layer defaults, config.env, optional saved overrides, and os.environ."""
-    values = env_defaults()
-    values.update(_read_env(path))
-    if overrides:
-        values.update(overrides)
-    for key, value in os.environ.items():
-        if key.startswith(("QMT_", "QMT_RPYC_")):
-            values[key] = value
-    return values
-
-
-def _selected_adapter(values):
-    return select_adapter(
-        os.environ.get(
-            "QMT_RPYC_ADAPTER",
-            values.get("QMT_RPYC_ADAPTER", DEFAULT_ADAPTER),
-        )
-    )
 
 
 def _cmd_init(args):
@@ -123,7 +104,9 @@ def _cmd_init(args):
         adapter = select_adapter(args.adapter)
     else:
         try:
-            adapter = _selected_adapter(values)
+            adapter = select_adapter(os.environ.get(
+                "QMT_RPYC_ADAPTER", values.get("QMT_RPYC_ADAPTER", DEFAULT_ADAPTER),
+            ))
         except ValueError:
             adapter = select_adapter(DEFAULT_ADAPTER)
     values["QMT_RPYC_ADAPTER"] = adapter.name
@@ -135,7 +118,7 @@ def _cmd_init(args):
     )
     if args.non_interactive:
         host = args.host or default_host
-        port = args.port or int(values.get("QMT_RPYC_PORT", 18812))
+        port = args.port or int(values.get("QMT_RPYC_PORT", DEFAULT_PORT))
     else:
         if addresses:
             print("Detected private addresses: {}".format(
@@ -146,9 +129,9 @@ def _cmd_init(args):
         ).strip() or default_host
         port = args.port or int(input(
             "Listen port [{}]: ".format(
-                values.get("QMT_RPYC_PORT", 18812)
+                values.get("QMT_RPYC_PORT", DEFAULT_PORT)
             )
-        ).strip() or values.get("QMT_RPYC_PORT", 18812))
+        ).strip() or values.get("QMT_RPYC_PORT", DEFAULT_PORT))
 
     existing_key = values.get("QMT_RPYC_AUTH_KEY")
     auth_key = os.environ.get("QMT_RPYC_AUTH_KEY") or existing_key
@@ -204,7 +187,7 @@ def _validate_values(values):
     errors = []
     adapter = None
     try:
-        adapter = _selected_adapter(values)
+        adapter = select_adapter(values.get("QMT_RPYC_ADAPTER", DEFAULT_ADAPTER))
     except ValueError as exc:
         errors.append(str(exc))
     auth_key = values.get("QMT_RPYC_AUTH_KEY", "")
@@ -213,13 +196,12 @@ def _validate_values(values):
             "QMT_RPYC_AUTH_KEY is missing or still uses the placeholder"
         )
     if adapter is not None and adapter.name == "bigqmt":
-        from qmt_rpyc.adapters.bigqmt.winpipe import pipe_path
         try:
-            pipe_path(values.get("QMT_RPYC_BIGQMT_PIPE", "qmt_rpyc_bridge_v1"))
+            pipe_path(values.get("QMT_RPYC_BIGQMT_PIPE", DEFAULT_PIPE))
         except ValueError as exc:
             errors.append(str(exc))
     try:
-        port = int(values.get("QMT_RPYC_PORT", "18812"))
+        port = int(values.get("QMT_RPYC_PORT", DEFAULT_PORT))
         if not 1 <= port <= 65535:
             raise ValueError
     except ValueError:
@@ -232,7 +214,7 @@ def _validate_values(values):
 
 def _cmd_check(args):
     path = config_path(args.config)
-    values = _effective_values(path)
+    values = effective_values(path)
     checks = []
 
     def add(name, ok, detail=""):
@@ -244,7 +226,7 @@ def _cmd_check(args):
     version_ok = sys.version_info >= (3, 9)
     add("python", version_ok, sys.version.split()[0])
     try:
-        adapter = _selected_adapter(values)
+        adapter = select_adapter(values.get("QMT_RPYC_ADAPTER", DEFAULT_ADAPTER))
     except ValueError:
         adapter = None
     if adapter is None:
@@ -260,8 +242,8 @@ def _cmd_check(args):
             ConnectionManager = adapter.connection_type()
             manager = ConnectionManager(
                 account_id=values.get("QMT_ACCOUNT_ID", ""),
-                pipe_name=values.get("QMT_RPYC_BIGQMT_PIPE", "qmt_rpyc_bridge_v1"),
-                request_timeout=int(values.get("QMT_RPYC_BIGQMT_TIMEOUT", "30")),
+                pipe_name=values["QMT_RPYC_BIGQMT_PIPE"],
+                request_timeout=int(values["QMT_RPYC_BIGQMT_TIMEOUT"]),
             )
             try:
                 # probe() blocks for one real attempt; start() only schedules
@@ -283,7 +265,7 @@ def _cmd_check(args):
         try:
             listener.bind((
                 values.get("QMT_RPYC_HOST", "127.0.0.1"),
-                int(values.get("QMT_RPYC_PORT", "18812")),
+                int(values.get("QMT_RPYC_PORT", DEFAULT_PORT)),
             ))
             port_ok = True
             detail = ""
@@ -345,7 +327,7 @@ def _cmd_restart(args):
 
 
 def _client_from_server_config(path, overrides=None):
-    values = _effective_values(path, overrides=overrides)
+    values = effective_values(path, overrides=overrides)
     tls = None
     server_cert = values.get("QMT_RPYC_TLS_CERT")
     if server_cert:
@@ -360,7 +342,7 @@ def _client_from_server_config(path, overrides=None):
         host = "127.0.0.1"
     return QmtClient.connect(
         host,
-        port=int(values.get("QMT_RPYC_PORT", "18812")),
+        port=int(values.get("QMT_RPYC_PORT", DEFAULT_PORT)),
         auth_key=values.get("QMT_RPYC_AUTH_KEY"),
         timeout=3,
         tls_config=tls,
@@ -433,8 +415,8 @@ def _cmd_uninstall(args):
 def _cmd_firewall(args):
     if sys.platform != "win32":
         raise RuntimeError("Windows firewall commands require Windows")
-    values = _effective_values(config_path(args.config))
-    port = str(values.get("QMT_RPYC_PORT", "18812"))
+    values = effective_values(config_path(args.config))
+    port = str(values.get("QMT_RPYC_PORT", DEFAULT_PORT))
     if args.firewall_command == "add":
         command = [
             "netsh", "advfirewall", "firewall", "add", "rule",
@@ -454,9 +436,8 @@ def _cmd_firewall(args):
 
 def _cmd_qmt_generate(args):
     from qmt_rpyc.adapters.bigqmt.strategy import build
-    values = _read_env(config_path(args.config))
-    key = "QMT_RPYC_BIGQMT_PIPE"
-    pipe_name = os.environ.get(key, values.get(key, env_defaults()[key]))
+    values = effective_values(config_path(args.config))
+    pipe_name = values["QMT_RPYC_BIGQMT_PIPE"]
     output = Path(args.output).expanduser()
     if output.exists() and not args.force:
         raise FileExistsError("{} already exists; pass --force".format(output))
