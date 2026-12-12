@@ -64,7 +64,7 @@ def read_env(path, *, override=True):
 
         # Runtime interpolation must prefer environment variables, just like
         # load_dotenv(override=False), without exporting file contents.
-        parsed = DotEnv(str(path), override=override).dict()
+        parsed = DotEnv(str(path), encoding="utf-8-sig", override=override).dict()
         return {key: value for key, value in parsed.items() if value is not None}
     except ImportError:
         values = {}

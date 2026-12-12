@@ -119,3 +119,21 @@ def test_disabled_dotenv_skips_file_but_keeps_environment(clean_env, tmp_path, m
     cfg = config.load_config(path)
     assert cfg['port'] == 10102
     assert not cfg['debug']
+
+
+@pytest.mark.parametrize('default_encoding', ['gbk', 'cp1252'])
+def test_config_keeps_utf8_values_under_windows_code_pages(clean_env, tmp_path, monkeypatch, default_encoding):
+    from dotenv import main as dotenv_main
+
+    def local_open(path, *args, **kwargs):
+        kwargs['encoding'] = kwargs.get('encoding') or default_encoding
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(dotenv_main, 'open', local_open, raising=False)
+    path = tmp_path / 'config.env'
+    log_dir = r'D:\用户\行情记录'
+    config.write_env(path, {'QMT_RPYC_LOG_DIR': log_dir})
+    assert config.read_env(path)['QMT_RPYC_LOG_DIR'] == log_dir
+    assert config.load_config(path)['log_dir'] == log_dir
+    path.write_text('QMT_RPYC_HOST=first-value\n', encoding='utf-8-sig')
+    assert config.load_config(path)['host'] == 'first-value'

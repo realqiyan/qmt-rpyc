@@ -4,6 +4,7 @@
 
 ## [0.10.5] - 2026-12-12
 
+- Read UTF-8 configuration files consistently on Windows, with or without a byte order mark.
 - Keep the public contract and BigQMT bridge compatibility identifiers at 10.
 - Isolate configuration, logging, authentication throttling, RPC dispatch and
   connection counts per launch or listener. Release the cache and bridge even
