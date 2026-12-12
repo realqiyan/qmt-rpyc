@@ -1,5 +1,7 @@
 """Dependency boundaries and installed public model isolation."""
 import ast
+from graphlib import TopologicalSorter
+from importlib.util import resolve_name
 from pathlib import Path
 import subprocess
 import sys
@@ -7,31 +9,48 @@ import sys
 ROOT = Path(__file__).parents[1] / 'src' / 'qmt_rpyc'
 
 
-def imports(path):
-    for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+MODULES = {
+    ".".join(path.relative_to(ROOT.parent).with_suffix("").parts).removesuffix(".__init__"): path
+    for path in ROOT.rglob("*.py")
+}
+
+
+def imports(name, path):
+    package = name if path.stem == "__init__" else name.rpartition(".")[0]
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
         if isinstance(node, ast.Import):
-            yield from (name.name for name in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            yield node.module
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), package)
+            for alias in node.names:
+                child = f"{base}.{alias.name}"
+                yield child if child in MODULES else base
 
 
-def test_contracts_are_independent_of_runtime_implementations():
-    for path in (ROOT / 'contracts').glob('*.py'):
-        for module in imports(path):
-            assert module.split('.')[0] in {'dataclasses', 'datetime', 'typing', 'types', 'hashlib', 'json', 'math', 're', 'collections'} or module.startswith('qmt_rpyc.contracts'), (path, module)
-
-
-def test_client_does_not_import_server_or_sdk():
-    for directory in ('client', 'transport'):
-        for path in (ROOT / directory).glob('*.py'):
-            assert not any(module.startswith(('qmt_rpyc.server', 'qmt_rpyc.adapters', 'xtquant')) for module in imports(path)), path
-
-
-def test_dispatcher_has_no_concrete_sdk_dependency():
-    for path in (ROOT / 'server').glob('*.py'):
-        if path.name == 'main.py':
-            continue  # composition root
-        assert not any(module.startswith(('xtquant', 'qmt_rpyc.adapters.xtquant')) for module in imports(path)), path
+def test_dependencies_respect_runtime_boundaries():
+    graph = {}
+    contract_stdlib = {
+        "dataclasses", "datetime", "typing", "types", "hashlib", "json", "math", "re", "collections",
+    }
+    for name, path in MODULES.items():
+        dependencies = set(imports(name, path))
+        graph[name] = dependencies.intersection(MODULES) - {name}
+        for target in dependencies:
+            edge = (name, target)
+            if name.startswith("qmt_rpyc.contracts"):
+                assert (target.partition(".")[0] in contract_stdlib
+                        or target.startswith("qmt_rpyc.contracts")), edge
+            if name.startswith(("qmt_rpyc.client", "qmt_rpyc.transport")):
+                assert not target.startswith(("qmt_rpyc.server", "qmt_rpyc.adapters",
+                                              "qmt_rpyc.storage", "xtquant")), edge
+            if name != "qmt_rpyc.cli" and not name.startswith("qmt_rpyc.cli."):
+                assert target != "qmt_rpyc.cli" and not target.startswith("qmt_rpyc.cli."), edge
+            if name.startswith("qmt_rpyc.server.") and name not in {
+                "qmt_rpyc.server.main", "qmt_rpyc.server.config",
+            }:
+                assert not target.startswith(("xtquant", "qmt_rpyc.adapters.bigqmt",
+                                              "qmt_rpyc.adapters.xtquant")), edge
+    TopologicalSorter(graph).prepare()
 
 
 def test_model_import_does_not_load_network_or_sdk():

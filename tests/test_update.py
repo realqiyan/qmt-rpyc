@@ -9,7 +9,8 @@ import zipfile
 from packaging.version import Version
 import pytest
 
-from qmt_rpyc.cli import update, processes
+from qmt_rpyc import processes
+from qmt_rpyc.cli import update
 
 
 @pytest.fixture

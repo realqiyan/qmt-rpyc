@@ -15,7 +15,7 @@ from email.parser import BytesParser
 
 from packaging.version import Version
 
-from qmt_rpyc.cli import processes
+from qmt_rpyc import processes
 
 PYPI = 'https://pypi.org/simple'
 TESTPYPI = 'https://test.pypi.org/simple'

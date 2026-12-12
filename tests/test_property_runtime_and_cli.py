@@ -13,7 +13,7 @@ import pytest
 from qmt_rpyc import config as client_config
 from qmt_rpyc.adapters.bigqmt.bridge_queue import BRIDGE_VERSION
 from qmt_rpyc.adapters.bigqmt.transport import _validate_timeout
-from qmt_rpyc.cli import processes
+from qmt_rpyc import processes
 from qmt_rpyc.contracts.common import CodesRequest
 from qmt_rpyc.contracts.operations import CONTRACT_HASH, CONTRACT_VERSION
 from qmt_rpyc.server import config as server_config

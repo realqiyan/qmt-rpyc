@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from qmt_rpyc import QmtClient
+from qmt_rpyc import QmtClient, processes
 from qmt_rpyc.adapters.registry import ADAPTERS, DEFAULT_ADAPTER, select_adapter
 from qmt_rpyc.cli.common import (
     ArgumentParser,
@@ -302,7 +302,6 @@ def _cmd_check(args):
 
 
 def _cmd_start(args):
-    from qmt_rpyc.cli import processes
     if args.foreground:
         from qmt_rpyc.server.managed import run
         return run(str(config_path(args.config).resolve()), args.verbose, foreground=True)
@@ -313,7 +312,6 @@ def _cmd_start(args):
 
 
 def _cmd_stop(args):
-    from qmt_rpyc.cli import processes
     with processes.command_lock():
         result = processes.stop(args.timeout)
     _emit(result, args.compact)
@@ -321,7 +319,6 @@ def _cmd_stop(args):
 
 
 def _cmd_restart(args):
-    from qmt_rpyc.cli import processes
     with processes.command_lock():
         was_running = processes.running()
         state = processes.read_state() if was_running else {}
@@ -371,7 +368,6 @@ def _client_from_server_config(path, overrides=None):
 
 
 def _cmd_status(args):
-    from qmt_rpyc.cli import processes
     result = processes.status()
     if result.get('rpc_ready'):
         state = processes.read_state()

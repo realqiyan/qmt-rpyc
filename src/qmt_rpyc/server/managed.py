@@ -5,7 +5,7 @@ import os
 import sys
 import threading
 
-from qmt_rpyc.cli import processes
+from qmt_rpyc import processes
 from qmt_rpyc.server.draining import RequestGate
 
 

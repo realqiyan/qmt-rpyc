@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from qmt_rpyc.cli import processes
+from qmt_rpyc import processes
 from qmt_rpyc.server.draining import DrainingError, RequestGate
 
 
@@ -133,7 +133,7 @@ main()
     entry.write_text('''
 def main():
     import json, subprocess, sys
-    from qmt_rpyc.cli import processes
+    from qmt_rpyc import processes
     original = subprocess.Popen
     def spawn(command, **kwargs):
         return original([sys.executable, sys.argv[1]] + command[3:], **kwargs)
