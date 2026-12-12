@@ -1,7 +1,6 @@
 """Real OS locks, detached processes and local control without a broker SDK."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -11,14 +10,6 @@ import pytest
 
 from qmt_rpyc import processes
 from qmt_rpyc.server.draining import DrainingError, RequestGate
-
-
-@pytest.fixture
-def local_runtime(tmp_path, monkeypatch):
-    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
-    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
-    monkeypatch.setenv('PYTHONPATH', str(Path(__file__).resolve().parents[1] / 'src'))
-    return processes.runtime_dir()
 
 
 def test_lock_is_exclusive_and_stale_pid_is_not_authority(local_runtime):

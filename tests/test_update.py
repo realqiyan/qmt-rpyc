@@ -146,9 +146,10 @@ def test_pip_ignores_user_package_sources(monkeypatch):
     assert 'PIP_EXTRA_INDEX_URL' not in captured[0][1]['env']
 
 
-def test_fresh_process_verification_calls_both_clis(monkeypatch):
+def test_fresh_process_verification_calls_both_clis(monkeypatch, local_runtime):
     calls = []
     def run(command, **kwargs):
+        assert kwargs["cwd"] == local_runtime
         calls.append(command)
         return subprocess.CompletedProcess(command, 0, '0.8.0\n', '')
     monkeypatch.setattr(update.subprocess, 'run', run)

@@ -246,11 +246,9 @@ def test_q8_download_task_manager_bounded_history_malformed_progress_and_shutdow
 # ===========================================================================
 
 
-def test_q9_launch_id_readiness_correlation_across_pid_mismatch(tmp_path, monkeypatch):
+def test_q9_launch_id_readiness_correlation_across_pid_mismatch(tmp_path, monkeypatch, local_runtime):
     """Commit 1420ec5: launch_id readiness succeeds despite PID mismatch & rejects mismatched launch_id."""
     rng = random.Random(90901)
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     cfg = tmp_path / "config.env"
     cfg.write_text("", encoding="utf-8")
 
