@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from tests.fixtures import service
+
 ROOT = Path(__file__).parents[1] / 'src' / 'qmt_rpyc'
 
 
@@ -70,6 +72,6 @@ assert 'xtquant' not in sys.modules
 '''], check=True)
 
 
-def test_rpc_exposes_fixed_calls_and_one_isolated_debug_entry():
-    from qmt_rpyc.server.service import XtquantService
-    assert {name for name in vars(XtquantService) if name.startswith('exposed_')} == {'exposed_negotiate', 'exposed_call', 'exposed_debug'}
+def test_rpc_exposes_fixed_calls_and_one_isolated_debug_entry(service):
+    assert type(service).get_service_name() == "qmt"
+    assert {name for name in vars(type(service)) if name.startswith('exposed_')} == {'exposed_negotiate', 'exposed_call', 'exposed_debug'}

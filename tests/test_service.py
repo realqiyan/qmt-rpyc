@@ -181,7 +181,7 @@ def test_supplemental_source_failure_is_per_instrument(invoke, service, monkeypa
 
 @pytest.mark.parametrize('period', ['1m', '5m', '15m', '30m', '1h'])
 def test_intraday_download_rejected_before_submission(invoke, service, monkeypatch, period):
-    monkeypatch.setattr(service.__class__._download_mgr, 'submit', lambda *a, **kw: pytest.fail('submitted'))
+    monkeypatch.setattr(service._download_mgr, 'submit', lambda *a, **kw: pytest.fail('submitted'))
     result = invoke('downloads.start_history', code='600000.SH', period=period)
     assert result['error']['outcome'] == 'not_executed'
     assert result['error']['error_type'] == 'INVALID_ARGUMENTS'

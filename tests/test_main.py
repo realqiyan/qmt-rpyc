@@ -47,9 +47,8 @@ def test_config_requires_complete_tls_pair():
 
 
 @pytest.mark.parametrize('debug_enabled', [False, True])
-def test_bigqmt_starts_and_serves_offline_health(monkeypatch, debug_enabled):
+def test_bigqmt_starts_and_serves_offline_health(monkeypatch, tmp_path, debug_enabled):
     from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
-    from qmt_rpyc.server.service import XtquantService
     import rpyc.utils.server
     from qmt_rpyc.transport.codec import loads, dumps
     from qmt_rpyc.contracts.operations import CONTRACT_HASH
@@ -57,10 +56,11 @@ def test_bigqmt_starts_and_serves_offline_health(monkeypatch, debug_enabled):
     monkeypatch.setattr(ConnectionManager, 'start', lambda self: None)
 
     class Server:
-        def __init__(self, *args, **kwargs): pass
+        def __init__(self, service, **kwargs):
+            self.service = service
         def close(self): pass
         def start(self):
-            service = XtquantService()
+            service = self.service()
             negotiated = loads(service.exposed_negotiate(CONTRACT_HASH))
             assert negotiated['capabilities']['operations']['trading.submit_order']['available']
             response = loads(service.exposed_call(dumps(dict(contract_version=10,
@@ -70,13 +70,12 @@ def test_bigqmt_starts_and_serves_offline_health(monkeypatch, debug_enabled):
             assert (diagnostic['status'] == 'ok') == debug_enabled
 
     monkeypatch.setattr(rpyc.utils.server, 'ThreadedServer', Server)
-    assert start_server(_config(adapter='bigqmt', auth_key=None,
+    assert start_server(_config(cache_path=tmp_path / 'cache.db', auth_key=None,
                                allow_insecure=True, debug=debug_enabled)) == 0
 
 
-def test_server_serves_health_and_discovery_during_blocked_bridge_probe(monkeypatch):
+def test_server_serves_health_and_discovery_during_blocked_bridge_probe(monkeypatch, tmp_path):
     from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
-    from qmt_rpyc.server.service import XtquantService
     import rpyc.utils.server
 
     entered = threading.Event()
@@ -89,14 +88,15 @@ def test_server_serves_health_and_discovery_during_blocked_bridge_probe(monkeypa
         return False
 
     class FakeServer:
-        def __init__(self, *args, **kwargs):
+        def __init__(self, service, **kwargs):
+            self.service = service
             calls.append("listener created")
             assert not entered.is_set()
 
         def start(self):
             try:
                 assert entered.wait(1)
-                service = XtquantService()
+                service = self.service()
                 from qmt_rpyc.transport.codec import loads, dumps
                 from qmt_rpyc.contracts.operations import CONTRACT_HASH
                 negotiated = loads(service.exposed_negotiate(CONTRACT_HASH))
@@ -113,13 +113,13 @@ def test_server_serves_health_and_discovery_during_blocked_bridge_probe(monkeypa
     monkeypatch.setattr(ConnectionManager, "probe", blocked_probe)
     monkeypatch.setattr(rpyc.utils.server, "ThreadedServer", FakeServer)
     try:
-        assert start_server(_config(auth_key=None, allow_insecure=True)) == 0
+        assert start_server(_config(cache_path=tmp_path / "cache.db", auth_key=None, allow_insecure=True)) == 0
         assert calls == ["listener created", "rpc available"]
     finally:
         release.set()
 
 
-def test_provider_setup_error_fails_before_listener_or_background_attempt(monkeypatch):
+def test_provider_setup_error_fails_before_listener_or_background_attempt(monkeypatch, tmp_path):
     import qmt_rpyc.adapters.bigqmt.factory as adapters
     from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
     import rpyc.utils.server
@@ -134,10 +134,10 @@ def test_provider_setup_error_fails_before_listener_or_background_attempt(monkey
     monkeypatch.setattr(ConnectionManager, "start", unexpected)
     monkeypatch.setattr(rpyc.utils.server, "ThreadedServer", unexpected)
     with pytest.raises(RuntimeError, match="broken adapter"):
-        start_server(_config())
+        start_server(_config(cache_path=tmp_path / "cache.db"))
 
 
-def test_tls_wraps_per_connection_in_authenticator_and_cleanup_order(monkeypatch):
+def test_tls_wraps_per_connection_in_authenticator_and_cleanup_order(monkeypatch, tmp_path):
     import qmt_rpyc.adapters.bigqmt.connection as connection
     import qmt_rpyc.server.downloads as download_manager
     import rpyc.utils.server
@@ -226,7 +226,7 @@ def test_tls_wraps_per_connection_in_authenticator_and_cleanup_order(monkeypatch
     monkeypatch.setattr(ssl, "SSLContext", make_ctx)
 
     start_server(
-        _config(auth_key=None, allow_insecure=True),
+        _config(cache_path=tmp_path / "cache.db", auth_key=None, allow_insecure=True),
         tls={"keyfile": "server.key", "certfile": "server.crt"},
     )
 

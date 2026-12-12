@@ -4,6 +4,7 @@ import logging
 import os
 import socket
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 from qmt_rpyc.adapters.bigqmt.transport import DEFAULT_REQUEST_TIMEOUT
@@ -122,10 +123,9 @@ def start_server(cfg, tls=None, runtime=None):
 
     adapter = select_adapter(cfg.get("adapter", DEFAULT_ADAPTER))
     ConnectionManager = adapter.connection_type()
-    from qmt_rpyc.server.auth_limiter import rate_limiter
-    from qmt_rpyc.server.dispatch import Dispatcher
+    from qmt_rpyc.server.auth_limiter import AuthRateLimiter
     from qmt_rpyc.server.downloads import DownloadTaskManager
-    from qmt_rpyc.server.service import XtquantService
+    from qmt_rpyc.server.service import build_service
     from qmt_rpyc.transport.auth import make_server_authenticator
 
     config = {
@@ -134,9 +134,7 @@ def start_server(cfg, tls=None, runtime=None):
         "sync_request_timeout": 300,
     }
 
-    cm = None
-    dm = None
-    server = None
+    resources = ExitStack()
     interrupted = False
     try:
         cm = ConnectionManager(
@@ -148,18 +146,15 @@ def start_server(cfg, tls=None, runtime=None):
             pipe_name=cfg.get('bigqmt_pipe', DEFAULT_PIPE),
             request_timeout=cfg.get('bigqmt_timeout', DEFAULT_REQUEST_TIMEOUT),
         )
-        dm = DownloadTaskManager(max_workers=2)
-
-        XtquantService._require_auth = auth_key is not None
-        XtquantService._connection_mgr = cm
-        XtquantService._download_mgr = dm
-        XtquantService._active_clients = 0
-        XtquantService._request_gate = runtime.gate if runtime else None
+        resources.callback(cm.stop)
         from qmt_rpyc.storage.policy import StorageConfig
         from qmt_rpyc.storage.repository import Repository
         from qmt_rpyc.storage.providers import decorate
         storage_config = StorageConfig.from_config(cfg, default_server_dir())
         repository = Repository(storage_config.path, storage_config.source_scope, storage_config.busy_timeout)
+        resources.callback(repository.close)
+        dm = DownloadTaskManager(max_workers=2)
+        resources.callback(dm.shutdown)
         source = adapter.create_providers(cm, workers)
         providers = decorate(
             source, repository, storage_config.policies, workers=workers,
@@ -171,16 +166,15 @@ def start_server(cfg, tls=None, runtime=None):
             result['persistent_data'] = repository.health()
             return result
 
-        XtquantService._dispatcher = Dispatcher(providers, dm,
-            health, lambda: XtquantService._active_clients,
-            gate=runtime.gate if runtime else None)
-
-        XtquantService._debug_handler = None
-        if cfg.get('debug', False):
-            XtquantService._debug_handler = adapter.create_debug(cm)
+        service = build_service(
+            providers, dm, health,
+            require_auth=auth_key is not None,
+            gate=runtime.gate if runtime else None,
+            debug_handler=adapter.create_debug(cm) if cfg.get('debug', False) else None,
+        )
 
         authenticator = (
-            make_server_authenticator(auth_key, rate_limiter)
+            make_server_authenticator(auth_key, AuthRateLimiter())
             if auth_key is not None else None
         )
 
@@ -197,8 +191,9 @@ def start_server(cfg, tls=None, runtime=None):
             authenticator = _make_tls_authenticator(context, authenticator)
 
         server = ThreadedServer(
-            XtquantService, hostname=host, port=port,
+            service, hostname=host, port=port,
             protocol_config=config, authenticator=authenticator)
+        resources.callback(server.close)
 
         if runtime is not None:
             runtime.attach(server, dm, cm)
@@ -211,13 +206,7 @@ def start_server(cfg, tls=None, runtime=None):
         print("Server shutting down...")
         logger.info("Shutting down...")
     finally:
-        if server is not None:
-            server.close()
-        if dm is not None:
-            dm.shutdown()
-        if cm is not None:
-            cm.stop()
-        XtquantService._request_gate = None
+        resources.close()
         print("Server stopped.")
         logger.info("Server stopped")
     return 130 if interrupted else 0

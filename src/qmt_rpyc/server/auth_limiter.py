@@ -40,6 +40,3 @@ class AuthRateLimiter:
         with self._lock:
             self._failures.pop(ip, None)
             self._lockouts.pop(ip, None)
-
-
-rate_limiter = AuthRateLimiter()

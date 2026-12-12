@@ -244,9 +244,8 @@ def service():
     from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
     from qmt_rpyc.adapters.bigqmt.factory import create_providers
     from qmt_rpyc.adapters.bigqmt.transport import PipeTransport
-    from qmt_rpyc.server.dispatch import Dispatcher
     from qmt_rpyc.server.downloads import DownloadTaskManager
-    from qmt_rpyc.server.service import XtquantService
+    from qmt_rpyc.server.service import build_service
 
     import threading
     context = SyntheticQmtContext()
@@ -267,19 +266,13 @@ def service():
     cm.probe()
     dm = DownloadTaskManager(max_workers=1)
 
-    XtquantService._debug_handler = None
-    XtquantService._require_auth = False
-    XtquantService._connection_mgr = cm
-    XtquantService._download_mgr = dm
-    XtquantService._request_gate = None
     providers = create_providers(cm)
     providers.trading.observation_seconds = 0.05
     providers.trading.sleep = lambda _t: None
-    XtquantService._dispatcher = Dispatcher(
-        providers, dm, cm.get_health_status, lambda: XtquantService._active_clients
-    )
-
-    svc = XtquantService()
+    service_type = build_service(providers, dm, cm.get_health_status, require_auth=False)
+    svc = service_type()
+    svc._connection_mgr = cm
+    svc._download_mgr = dm
     svc._synthetic_context = context
     svc._synthetic_api = api
     svc._synthetic_orders = orders

@@ -12,7 +12,7 @@ from tests.fixtures import SyntheticQmtContext, make_trading_api
 from tests.test_main import _config
 
 
-def test_cold_rpc_start_and_recovery_without_existing_server(monkeypatch):
+def test_cold_rpc_start_and_recovery_without_existing_server(monkeypatch, tmp_path):
     import rpyc.utils.server
 
     context = SyntheticQmtContext()
@@ -54,7 +54,7 @@ def test_cold_rpc_start_and_recovery_without_existing_server(monkeypatch):
 
     def run():
         try:
-            start_server(_config(port=0))
+            start_server(_config(port=0, cache_path=tmp_path / "cache.db"))
         except Exception as e:
             errors.append(e)
             ready.set()

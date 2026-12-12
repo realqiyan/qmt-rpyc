@@ -84,29 +84,28 @@ def test_config_debug_switch_is_explicit_and_validated(monkeypatch, tmp_path):
         load_config(tmp_path / 'absent.env')
 
 
-def test_debug_handler_is_wired_only_by_explicit_startup_config(monkeypatch):
+def test_debug_handler_is_wired_only_by_explicit_startup_config(monkeypatch, tmp_path):
     import rpyc.utils.server
     from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
     from qmt_rpyc.server.main import start_server
-    from qmt_rpyc.server.service import XtquantService
     from tests.test_main import _config
 
     monkeypatch.setattr(ConnectionManager, 'start', lambda self: None)
     enabled = []
 
     class Server:
-        def __init__(self, *args, **kwargs):
-            pass
+        def __init__(self, service, **kwargs):
+            self.service = service
         def start(self):
-            svc = XtquantService()
+            svc = self.service()
             result = loads(svc.exposed_debug(dumps({'action': 'call', 'target': 'bridge.cache_info'})))
             enabled.append(result['status'] == 'ok')
         def close(self):
             pass
 
     monkeypatch.setattr(rpyc.utils.server, 'ThreadedServer', Server)
-    start_server(_config(auth_key=None, allow_insecure=True, debug=True))
-    start_server(_config(auth_key=None, allow_insecure=True, debug=False))
+    start_server(_config(cache_path=tmp_path / "cache.db", auth_key=None, allow_insecure=True, debug=True))
+    start_server(_config(cache_path=tmp_path / "cache.db", auth_key=None, allow_insecure=True, debug=False))
     assert enabled == [True, False]
 
 
