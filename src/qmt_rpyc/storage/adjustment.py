@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timezone
 import math
 
 from qmt_rpyc.contracts.market import DailyBar
-from .policy import SHANGHAI
+from qmt_rpyc.market_time import SHANGHAI
 
 PRICE_FIELDS = ('open', 'high', 'low', 'close', 'previous_close')
 

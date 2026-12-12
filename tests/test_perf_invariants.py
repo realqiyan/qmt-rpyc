@@ -19,7 +19,8 @@ from qmt_rpyc.contracts.market import DailyBar, DailyBarSeries, Tick
 from qmt_rpyc.contracts.operations import CONTRACT_HASH
 from qmt_rpyc.contracts.reference import DividendEvent, IndexWeights
 from qmt_rpyc.storage.adjustment import AdjustmentPolicy, PRICE_FIELDS, UnsupportedDerivation
-from qmt_rpyc.storage.policy import Freshness, SHANGHAI, StorageConfig
+from qmt_rpyc.market_time import SHANGHAI
+from qmt_rpyc.storage.policy import Freshness, StorageConfig
 from qmt_rpyc.storage.repository import Partition, Repository, Write
 from qmt_rpyc.transport import codec
 

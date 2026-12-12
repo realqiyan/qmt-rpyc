@@ -7,6 +7,7 @@ from qmt_rpyc.contracts.common import BatchResult, CodesRequest
 from qmt_rpyc.contracts.market import (
     DailyBarSeries, DailyBarsQuery, MarketTicks, MarketTicksRequest, Tick, TradingDatesRequest,
 )
+from qmt_rpyc.market_time import market_today
 from . import conversions as v
 
 
@@ -29,7 +30,7 @@ TICK_FIELDS = {
 
 class MarketAdapter:
     def __init__(self, reader: MarketReader, workers: int = 8,
-                 market_date: Callable[[], date] = v.market_date):
+                 market_date: Callable[[], date] = market_today):
         self.reader, self.workers, self.market_date = reader, workers, market_date
 
     def _ticks(self, selectors, all_market=False):

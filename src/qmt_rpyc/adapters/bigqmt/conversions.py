@@ -9,13 +9,8 @@ from qmt_rpyc.adapters.errors import ProviderError
 from qmt_rpyc.contracts.common import validate_identity
 from qmt_rpyc.contracts.instruments import DatePlaceholder, KnownDate
 
-SHANGHAI = timezone(timedelta(hours=8))
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
-
-
-def market_date():
-    return datetime.now(SHANGHAI).date()
 
 
 def day(value):

@@ -32,9 +32,3 @@ def create_providers(connection=None, workers=8, environment=None):
     return Providers(MarketAdapter(reader, workers), ReferenceAdapter(reader),
         InstrumentsAdapter(reader, workers, options=options), options,
         FinancialsAdapter(reader, workers), TradingAdapter(connection.transport), DownloadAdapter(), Capabilities(operations))
-
-
-def storage_strategies(providers):
-    from qmt_rpyc.adapters.storage_evidence import BigQmtCoverage
-    from qmt_rpyc.storage.adjustment import AdjustmentPolicy
-    return dict(evidence=BigQmtCoverage(providers.market), adjustment=AdjustmentPolicy())

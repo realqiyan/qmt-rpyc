@@ -17,9 +17,9 @@ from qmt_rpyc.contracts.financials import (
     BalanceRecord, CapitalRecord, CashFlowRecord, IncomeRecord,
     PershareIndexRecord,
 )
+from qmt_rpyc.market_time import market_day
 from qmt_rpyc.transport.codec import decode, encode
 
-_SHANGHAI = timezone(timedelta(hours=8))
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 SCALAR_TABLES = {
     'Balance': ('ASHAREBALANCESHEET', BalanceRecord),
@@ -96,7 +96,7 @@ def _milliseconds(value):
 
 
 def _day(value):
-    return (_EPOCH + timedelta(milliseconds=_milliseconds(value))).astimezone(_SHANGHAI).date()
+    return market_day(_EPOCH + timedelta(milliseconds=_milliseconds(value)))
 
 
 def _points(value):

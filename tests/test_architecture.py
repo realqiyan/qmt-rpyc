@@ -29,17 +29,23 @@ def imports(name, path):
 
 def test_dependencies_respect_runtime_boundaries():
     graph = {}
+    packages = {}
     contract_stdlib = {
         "dataclasses", "datetime", "typing", "types", "hashlib", "json", "math", "re", "collections",
     }
     for name, path in MODULES.items():
         dependencies = set(imports(name, path))
         graph[name] = dependencies.intersection(MODULES) - {name}
+        package = ".".join(name.split(".")[:2])
+        targets = {".".join(module.split(".")[:2]) for module in graph[name]}
+        packages.setdefault(package, set()).update(targets - {package})
         for target in dependencies:
             edge = (name, target)
             if name.startswith("qmt_rpyc.contracts"):
                 assert (target.partition(".")[0] in contract_stdlib
                         or target.startswith("qmt_rpyc.contracts")), edge
+            if package == "qmt_rpyc.adapters":
+                assert not target.startswith(("qmt_rpyc.storage", "qmt_rpyc.server")), edge
             if name.startswith(("qmt_rpyc.client", "qmt_rpyc.transport")):
                 assert not target.startswith(("qmt_rpyc.server", "qmt_rpyc.adapters",
                                               "qmt_rpyc.storage", "xtquant")), edge
@@ -51,6 +57,7 @@ def test_dependencies_respect_runtime_boundaries():
                 assert not target.startswith(("xtquant", "qmt_rpyc.adapters.bigqmt",
                                               "qmt_rpyc.adapters.xtquant")), edge
     TopologicalSorter(graph).prepare()
+    TopologicalSorter(packages).prepare()
 
 
 def test_model_import_does_not_load_network_or_sdk():

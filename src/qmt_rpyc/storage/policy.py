@@ -1,21 +1,18 @@
 """Configurable freshness rules, independent of rows and query planning."""
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from types import MappingProxyType
-from typing import Mapping
-from qmt_rpyc.contracts.operations import CONTRACT_VERSION
 import hashlib
 import json
 import math
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
 
-SHANGHAI = timezone(timedelta(hours=8))
+from qmt_rpyc.adapters.registry import DEFAULT_ADAPTER
+from qmt_rpyc.contracts.operations import CONTRACT_VERSION
+from qmt_rpyc.market_time import market_day
+
 HISTORICAL = ('daily_bars', 'trading_dates', 'dividend_events', 'financials')
 DAILY = ('instruments', 'option_contracts', 'option_underlyings', 'option_expiry_dates', 'adjustment_events')
-
-
-def utc_now():
-    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -35,7 +32,7 @@ class Freshness:
         if self.mode == 'forever':
             return True
         if self.mode == 'day':
-            return updated.astimezone(SHANGHAI).date() == now.astimezone(SHANGHAI).date()
+            return market_day(updated) == market_day(now)
         return (now - updated).total_seconds() < self.seconds
 
     @classmethod
@@ -63,7 +60,6 @@ class StorageConfig:
         policies = {name: Freshness('forever') for name in HISTORICAL}
         policies.update({name: Freshness('day') for name in DAILY})
         policies.update({name: Freshness.parse(value) for name, value in overrides.items()})
-        from qmt_rpyc.adapters.registry import DEFAULT_ADAPTER
         adapter = config.get('adapter', DEFAULT_ADAPTER)
         # Never include credentials or account identity in the database namespace.
         # Keep fixed positional slots (including legacy qmt_path/xtquant_path) to preserve existing BigQMT caches.

@@ -9,7 +9,7 @@ from qmt_rpyc.adapters.bigqmt.bridge_runtime import ARGUMENTS, BAR_FIELDS, Strat
 from qmt_rpyc.adapters.bigqmt.reader import StrategyReader
 from qmt_rpyc.adapters.bigqmt.trading import TradingAdapter, _parse_order_timestamp
 from qmt_rpyc.contracts.trading import AccountRequest, OrdersRequest
-from qmt_rpyc.storage.policy import SHANGHAI
+from qmt_rpyc.market_time import SHANGHAI
 
 UTC = timezone.utc
 

@@ -161,8 +161,10 @@ def start_server(cfg, tls=None, runtime=None):
         storage_config = StorageConfig.from_config(cfg, default_server_dir())
         repository = Repository(storage_config.path, storage_config.source_scope, storage_config.busy_timeout)
         source = adapter.create_providers(cm, workers)
-        providers = decorate(source, repository, storage_config.policies, workers=workers,
-            **adapter.storage_strategies(source))
+        providers = decorate(
+            source, repository, storage_config.policies, workers=workers,
+            evidence=adapter.coverage(source.market),
+        )
 
         def health():
             result = dict(cm.get_health_status())

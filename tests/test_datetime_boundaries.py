@@ -42,3 +42,21 @@ assert decode(original, encode(value)) == value
 '''.replace('CODEC_FIRST', repr(codec_first))
     subprocess.run([sys.executable, '-c', code], check=True, cwd=root,
                    env={**os.environ, 'PYTHONPATH': str(root / 'src')})
+
+
+def test_midnight_changes_provider_day_and_cache_validity_at_same_instant(monkeypatch):
+    from datetime import date, timedelta
+
+    from qmt_rpyc import market_time
+    from qmt_rpyc.adapters.bigqmt.financials import _day
+    from qmt_rpyc.storage.policy import Freshness
+    from qmt_rpyc.storage.service import QueryTime
+
+    midnight = datetime(2026, 9, 17, 16, tzinfo=timezone.utc)
+    before = midnight - timedelta(milliseconds=1)
+    daily = Freshness('day')
+    for instant, day in ((before, date(2026, 9, 17)), (midnight, date(2026, 9, 18))):
+        monkeypatch.setattr(market_time, 'utc_now', lambda: instant)
+        assert market_time.market_today() == QueryTime(instant).today == day
+        assert _day(round(instant.timestamp() * 1000)) == day
+        assert daily.valid(before, instant) == (instant == before)

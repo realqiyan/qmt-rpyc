@@ -17,6 +17,7 @@ from qmt_rpyc.contracts.options import (
     ExpiryDates, ExpiryDatesRequest, OptionChain, OptionChainRequest, OptionContract,
 )
 from qmt_rpyc.transport.codec import decode, encode
+from qmt_rpyc.market_time import market_today
 from . import conversions as v
 from .cache import DiscoveryCache
 
@@ -47,7 +48,7 @@ def _unit(value):
 
 
 class OptionsAdapter:
-    def __init__(self, reader: OptionReader, workers: int = 8, market_date: Callable[[], date] = v.market_date,
+    def __init__(self, reader: OptionReader, workers: int = 8, market_date: Callable[[], date] = market_today,
                  cache=None):
         if type(workers) is not int or workers < 1:
             raise ValueError('workers must be a positive integer')

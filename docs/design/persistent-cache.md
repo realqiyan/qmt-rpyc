@@ -14,6 +14,7 @@
 
 | 模块 | 职责 |
 |---|---|
+| `market_time.py` | 统一转换上海自然日，供行情、财务、交易和缓存边界使用 |
 | `storage/policy.py` | 按类别判断时效及来源命名空间 |
 | `storage/repository.py` | 业务表、SQLite 事务、覆盖与状态 |
 | `storage/service.py` | 查询决策、逐证券并发、依赖采集和内存组装 |
@@ -21,7 +22,9 @@
 | `adapters/storage_evidence.py` | 按实际来源判断可复用覆盖 |
 | `storage/adjustment.py` | 复权与补齐公式 |
 
-适配器工厂注入来源策略，差异不扩散到公共契约或 SQL。数据库在外部服务持久目录，客户端及 QMT 策略不直接打开。
+适配器注册项选择来源证据规则。服务启动时用原始行情提供方构造证据对象，再注入缓存。覆盖区间的合并与缺口计算留在 `storage/coverage.py`，默认复权及补齐策略由 `PersistentData` 一次选择。这样适配器只说明来源能证明什么，修改缓存策略无需修改适配器工厂。架构测试同时检查文件和包的依赖方向。
+
+数据库在外部服务持久目录，客户端及 QMT 策略不直接打开。
 
 - `QMT_RPYC_CACHE_PATH`：留空使用服务持久目录下的 `data.sqlite3`，Windows 默认为 `%LOCALAPPDATA%\qmt-rpyc\data.sqlite3`。
 - `QMT_RPYC_CACHE_SOURCE`：可选来源标识。命名空间还包含适配器、契约语义版本和管道身份摘要（保留固定兼容槽位以不破坏存量 BigQMT 缓存），不包含认证密钥或账户标识。切换数据源须避免混用旧覆盖。

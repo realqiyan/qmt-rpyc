@@ -8,7 +8,8 @@ from dataclasses import asdict
 
 from qmt_rpyc.adapters.errors import ProviderError
 from qmt_rpyc.contracts.trading import Asset, Position, Order, Submitted, Rejected, RequestSucceeded, RequestRejected
-from .conversions import number, SHANGHAI
+from qmt_rpyc.market_time import SHANGHAI
+from .conversions import number
 
 logger = logging.getLogger(__name__)
 

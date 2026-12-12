@@ -8,6 +8,7 @@ from qmt_rpyc.adapters.errors import ItemFailure, ProviderError
 from qmt_rpyc.contracts.common import BatchResult, CachedCodesRequest, CodesRequest, RefreshRequest
 from qmt_rpyc.contracts.instruments import Instrument, TradingReference
 from qmt_rpyc.contracts.options import ExpiryDatesRequest
+from qmt_rpyc.market_time import market_today
 from . import conversions as v
 from .options import OptionsAdapter
 
@@ -42,7 +43,7 @@ class InstrumentReader(Protocol):
 
 class InstrumentsAdapter:
     def __init__(self, reader: InstrumentReader, workers: int = 8,
-                 market_date: Callable[[], date] = v.market_date, options=None):
+                 market_date: Callable[[], date] = market_today, options=None):
         self.reader, self.workers, self.market_date = reader, workers, market_date
         self.options = options if options is not None else OptionsAdapter(reader, workers, market_date)
 

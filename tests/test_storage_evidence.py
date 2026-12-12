@@ -3,7 +3,8 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from qmt_rpyc.adapters.storage_evidence import BigQmtCoverage, QmtCoverage
+from qmt_rpyc.adapters.registry import select_adapter
+from qmt_rpyc.adapters.storage_evidence import QmtCoverage
 from qmt_rpyc.contracts.market import DailyBar, DailyBarsQuery, TradingDatesRequest
 from qmt_rpyc.contracts.reference import DividendEvent, DividendQuery
 
@@ -127,7 +128,7 @@ def test_unknown_datasets_fall_back_to_the_conservative_default():
 
 def test_event_collection_coverage_requires_distinct_source_timestamps():
     query = DividendQuery('600000.SH', START, END)
-    events = BigQmtCoverage(Calendar(SESSIONS), clock=lambda: NOW)
+    events = select_adapter('bigqmt').coverage(Calendar(SESSIONS), clock=lambda: NOW)
     distinct = (event(START, NOW), event(END, NOW + timedelta(seconds=1)))
     assert events.assess('dividend_events', query, distinct, START, END).reusable
     assert not events.assess('dividend_events', query, (event(START, NOW), event(END, NOW)), START, END).reusable

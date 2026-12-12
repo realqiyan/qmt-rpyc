@@ -6,12 +6,34 @@ be suspensions or data not downloaded yet; they remain unknown. Financial
 completeness has no deployed attestation and remains observed; BigQMT's explicit
 event collection has its own evidence rule below.
 """
+from dataclasses import dataclass
 import logging
+
 from qmt_rpyc.contracts.market import TradingDatesRequest
-from qmt_rpyc.storage.coverage import ConservativeEvidence, Evidence
-from qmt_rpyc.storage.policy import SHANGHAI, utc_now
+from qmt_rpyc.market_time import market_day, utc_now
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Evidence:
+    reusable: bool
+    reason: str
+
+
+class ConservativeEvidence:
+    """Default for sources without a verified completeness signal.
+
+    Concrete records prove their own existence, not the absence of other records.
+    A complete trading calendar plus an actual bar for EVERY expected session
+    is sufficient for unfilled bars. Missing/suspended sessions stay unknown.
+    Source-specific proofs can be injected without changing repositories.
+    """
+    def market_for(self, code):
+        return None
+
+    def assess(self, dataset, request, rows, start, end, calendar=None):
+        return Evidence(False, 'source does not attest interval coverage')
 
 
 class QmtCoverage(ConservativeEvidence):
@@ -30,7 +52,7 @@ class QmtCoverage(ConservativeEvidence):
         return tuple(self.market.get_trading_dates(TradingDatesRequest(market,start,end)))
 
     def assess(self, dataset, request, rows, start, end, calendar=None):
-        today = self.clock().astimezone(SHANGHAI).date()
+        today = market_day(self.clock())
         bounded = request.start is not None and request.end is not None and getattr(request,'count',None) is None
         if not bounded or end >= today:
             return Evidence(False, 'open, counted, or unfinished interval')
@@ -63,7 +85,7 @@ class BigQmtCoverage(QmtCoverage):
             # before applying request dates locally, validating even excluded rows.
             # Only closed historical intervals (end < today) may claim permanent
             # reusable coverage; open or current-day queries must recheck daily.
-            today = self.clock().astimezone(SHANGHAI).date()
+            today = market_day(self.clock())
             valid = (start <= end < today
                      and len({row.source_event_at for row in rows}) == len(rows)
                      and all(start <= row.event_date <= end for row in rows))

@@ -1,21 +1,18 @@
 """Capability behavior exercised against synthetic BigQMT bridge and real dispatch."""
 import time
-from datetime import date, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
 from tests.fixtures import service
 from qmt_rpyc.transport import codec
 from qmt_rpyc.contracts.operations import CONTRACT_HASH, OPERATIONS
-from qmt_rpyc.adapters.bigqmt import conversions as values
+from qmt_rpyc import market_time
 
 
 @pytest.fixture
 def invoke(service, monkeypatch):
-    monkeypatch.setattr(values, 'market_date', lambda: date(2026, 9, 18))
-    service._dispatcher.providers.market.market_date = lambda: date(2026, 9, 18)
-    service._dispatcher.providers.options.market_date = lambda: date(2026, 9, 18)
-    service._dispatcher.providers.instruments.market_date = lambda: date(2026, 9, 18)
+    monkeypatch.setattr(market_time, 'utc_now', lambda: datetime(2026, 9, 17, 16, tzinfo=timezone.utc))
     manifest = codec.loads(service.exposed_negotiate(CONTRACT_HASH))
     assert manifest['contract_version'] == 10
 

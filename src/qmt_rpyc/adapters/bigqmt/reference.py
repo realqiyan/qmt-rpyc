@@ -4,6 +4,7 @@ from typing import Mapping, Protocol, Sequence, Tuple
 from qmt_rpyc.contracts.reference import (
     DividendEvent, DividendQuery, IndexWeights, IndexWeightsRequest,
 )
+from qmt_rpyc.market_time import market_day
 from . import conversions as v
 
 
@@ -42,7 +43,7 @@ class ReferenceAdapter:
             if stamp in seen or not isinstance(fields, (list, tuple)) or len(fields) != 7:
                 raise ValueError('invalid dividend event or duplicate timestamp')
             seen.add(stamp)
-            day = event_at.astimezone(v.SHANGHAI).date()
+            day = market_day(event_at)
             # Validate even out-of-window values; do not conceal corrupt data.
             values = {name: v.number(value) for name, value in zip(names, fields)}
             if (request.start and day < request.start) or (request.end and day > request.end):

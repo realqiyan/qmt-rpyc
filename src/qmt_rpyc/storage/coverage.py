@@ -1,5 +1,4 @@
-"""Coverage algebra and source evidence: absence is never inferred from min/max."""
-from dataclasses import dataclass
+"""Coverage interval algebra: absence is never inferred from min/max."""
 from datetime import date, timedelta
 
 DAY = timedelta(days=1)
@@ -27,27 +26,6 @@ def gaps(start, end, intervals):
     if cursor <= end:
         missing.append((cursor, end))
     return tuple(missing)
-
-
-@dataclass(frozen=True)
-class Evidence:
-    reusable: bool
-    reason: str
-
-
-class ConservativeEvidence:
-    """Default for sources without a verified completeness signal.
-
-    Concrete records prove their own existence, not the absence of other records.
-    A complete trading calendar plus an actual bar for EVERY expected session
-    is sufficient for unfilled bars. Missing/suspended sessions stay unknown.
-    Source-specific proofs can be injected without changing repositories.
-    """
-    def market_for(self, code):
-        return None
-
-    def assess(self, dataset, request, rows, start, end, calendar=None):
-        return Evidence(False, 'source does not attest interval coverage')
 
 
 def covered(day, intervals):

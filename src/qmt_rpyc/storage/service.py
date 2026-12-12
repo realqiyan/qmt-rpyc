@@ -8,6 +8,7 @@ import logging
 import math
 
 from qmt_rpyc.adapters.errors import ProviderError
+from qmt_rpyc.adapters.storage_evidence import ConservativeEvidence
 from qmt_rpyc.contracts.common import BatchResult, CachedCodesRequest, Failure, ItemError, Success
 from qmt_rpyc.contracts.financials import FINANCIAL_TABLES, FinancialReports
 from qmt_rpyc.contracts.instruments import KnownDate
@@ -16,12 +17,12 @@ from qmt_rpyc.contracts.options import ExpiryDates
 from qmt_rpyc.contracts.reference import DividendQuery
 from qmt_rpyc.contracts.operations import OPERATIONS
 from qmt_rpyc.contracts.validation import validate_result
+from qmt_rpyc.market_time import market_day, utc_now
 from qmt_rpyc.transport import codec
 
 from .adjustment import AdjustmentPolicy, FillPolicy, UnsupportedDerivation
 from .concurrency import PartitionLocks
-from .coverage import ConservativeEvidence, gaps, covered, covered_suffix
-from .policy import SHANGHAI, utc_now
+from .coverage import gaps, covered, covered_suffix
 from .repository import Partition, Write
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ class QueryTime:
 
     @property
     def today(self):
-        return self.started.astimezone(SHANGHAI).date()
+        return market_day(self.started)
 
 
 @dataclass(frozen=True)
@@ -161,7 +162,7 @@ class PersistentData:
                               replace(request, refresh=True)), tuple, tuple)
 
     def expiry_dates(self, request):
-        today = self.clock().astimezone(SHANGHAI).date()
+        today = market_day(self.clock())
         def pack(rows):
             return ExpiryDates(today, rows)
         return self.snapshot(Partition('option_expiry_dates', request.underlying), 'option_expiry_dates', request.refresh,
