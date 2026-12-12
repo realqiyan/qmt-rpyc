@@ -1,36 +1,44 @@
 # qmt-rpyc
 
-A typed Python bridge to full QMT (BigQMT). The Windows server connects to full QMT via a generated GBK Python 3.6 strategy over a local Windows named pipe; the client runs on Linux, macOS, and Windows.
+Use Python or the command line to connect to full QMT (BigQMT), query market, option and account data, and submit or cancel stock orders.
 
-Current version: **0.10.7** (matching client, server, and strategy builds are recommended).
-[中文](README.md) · [Architecture](docs/design/architecture.md) · [API Contract](docs/api/contract.md) · [Versioning](docs/versioning.md) · [Persistent Cache](docs/design/persistent-cache.md) · [Local Updates](docs/design/software-update.md) · [Security](SECURITY.md)
+[中文](README.md) · [v0.10.7](https://github.com/realqiyan/qmt-rpyc/releases/tag/v0.10.7) · [API contract](docs/api/contract.md) · [Security](SECURITY.md)
 
-## Installation and configuration
+## Install or update with one command
 
-Both client and Windows server require Python 3.9+ (64-bit Python 3.9+ on Windows for the server), with no external `xtquant`, `numpy`, `pandas`, or `psutil` dependencies.
+Use Python 3.9+ with venv and pip. Pick one command for each machine and repeat it for future upgrades. The scripts set up commands for the current user and preserve existing connection settings.
 
-### Client
+**Client on macOS or Linux** (Bash or Zsh)
 
 ```bash
-python -m pip install "qmt-rpyc==0.10.7"
-qmt-rpyc-client init --profile office --host <server-ip>
-export QMT_RPYC_AUTH_KEY='<server-auth-key>'
-qmt-rpyc-client check --profile office
+source <(curl -fsSL https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install-client.sh)
 ```
 
-Profiles store non-secret connection settings by default and read `QMT_RPYC_AUTH_KEY` from the environment (pass `--store-plaintext` to `init` to save credentials in `0600` `client.toml`). When `QMT_RPYC_HOST` and `QMT_RPYC_AUTH_KEY` are set, the default profile works without a config file. Precedence: CLI flags > environment variables > profile > defaults.
+**Client on Windows** (PowerShell)
 
-### Windows server
+```powershell
+Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install-client.ps1 | Invoke-Expression
+```
 
-**Install, migrate or update with one command.** Open PowerShell on the Windows machine as the user who runs QMT. This command runs the repository's [installer](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1). Review the script before running it.
+**Server on Windows** (64-bit Python, PowerShell under the account that runs QMT)
 
 ```powershell
 Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install.ps1 | Invoke-Expression
 ```
 
-The script downloads and verifies the latest stable ZIP for a new install or migration. It automatically detects the old managed venv or an existing pip launcher. A managed installation uses its own `update` command. The script adds the launcher directory to the current shell and your user PATH. It leaves existing configuration in place.
+The client CLI runs in its own environment. For library use only, go straight to [Python projects](#python-projects). The server script migrates previous installations. [Review the installers and update process](docs/design/software-update.md).
 
-For a new installation, complete the configuration prompts and [deploy the BigQMT strategy](#full-qmt-strategy-deployment). After migration or a version change, verify the matching strategy and start the server.
+## First connection
+
+### 1. Start the Windows server
+
+Follow the setup prompts to choose the listen address and save the generated key. The default port is `18812` and the default configuration file is `%LOCALAPPDATA%\qmt-rpyc\config.env`.
+
+```powershell
+qmt-rpyc-server qmt generate --output .\bigqmt_strategy.py
+```
+
+Import the generated file into full QMT with **GBK encoding** and run it as a standalone strategy. Stop the old strategy before replacing it. Then run the following commands.
 
 ```powershell
 qmt-rpyc-server check
@@ -38,89 +46,33 @@ qmt-rpyc-server start
 qmt-rpyc-server status
 ```
 
-<details>
-<summary>Other options for installation</summary>
+### 2. Check the client connection
 
-For a manual installation, extract the [Windows ZIP](https://github.com/realqiyan/qmt-rpyc/releases/latest) and run `.\install-server.bat`. For an existing installation add `--migrate` and the path to the previous `qmt-rpyc-server.exe`, or just `--migrate` for the default managed venv. The manual installer leaves PATH unchanged. Use `& "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd" status` in PowerShell.
+Replace the example IP with your server address. Set `QMT_RPYC_AUTH_KEY` to the server key before running `check`. To store it in plaintext in `client.toml`, add `--store-plaintext` to `init` and enter it when prompted.
 
-```bat
-REM Ordinary pip installation
-py -3 -m pip install "qmt-rpyc[server]==0.10.7"
-
-REM Editable source setup
-scripts\setup.bat
-.venv\Scripts\qmt-rpyc-server.exe --config .env start
+```sh
+qmt-rpyc-client init --host 192.168.1.20
+qmt-rpyc-client check
+qmt-rpyc-client self-test
 ```
 
-</details>
+`check` tests the server and QMT connection. `self-test` runs read-only probes. Use `qmt-rpyc-client api list` to browse operations offline or `qmt-rpyc-client api describe market.get_ticks` to see parameters and results.
 
-The managed server config defaults to `%LOCALAPPDATA%\qmt-rpyc\config.env` (override with `--config PATH`; environment variables override file values; see `.env.example`).
+## Python projects
 
-## Full QMT strategy deployment
-
-The Windows Release ZIP bundles a GBK `bigqmt_strategy.py` using the default pipe name. To use a custom pipe or regenerate after an upgrade (no source checkout or running QMT required):
-
-```powershell
-qmt-rpyc-server qmt generate --output .\bigqmt_strategy.py --force
-```
-
-Copy the file into full QMT preserving **GBK encoding** and run it as a standalone strategy (stop the previous bridge strategy first to avoid pipe conflicts), then run server `check`/`start` and client `check`/`self-test`.
-
-## Local upgrades
-
-```powershell
-qmt-rpyc-server update
-qmt-rpyc-server update --pre
-qmt-rpyc-server update --version 0.10.7
-qmt-rpyc-server rollback
-```
-
-The managed launcher installs and verifies the candidate while the old service is available. It then drains, stops and switches versions. The terminal reports the final result. `unchanged` preserves the service state. After `updated` or `rolled_back`, check the matching BigQMT strategy and run `check` and `start`. Rollback selects the previous local environment and keeps configuration and cache data. If another command holds `command.lock`, wait for it to finish. Keep the lock file in place.
-
-The default channel is PyPI stable. `--pre` uses TestPyPI and `--version` allows exact downgrades. For a MINOR version change, coordinate client, server and strategy. To repair only the manager from a new ZIP, close other management commands and run `install-server.bat --repair-manager`.
-
-Ordinary installations update in place. On Windows run `python -m qmt_rpyc.cli.client update` or `python -m qmt_rpyc.cli.server update` with the intended interpreter. Linux and macOS also support `qmt-rpyc-client update`. Use Git for editable installations. See [local update design](docs/design/software-update.md) and [versioning](docs/versioning.md).
-
-## Python and CLI usage
+Run `python -m pip install "qmt-rpyc==0.10.7"` in the project's Python environment. This example reads the default client profile. You can also set `QMT_RPYC_HOST` and `QMT_RPYC_AUTH_KEY` directly.
 
 ```python
 from qmt_rpyc import QmtClient
 
-with QmtClient.connect_profile("office") as client:
+with QmtClient.connect_profile() as client:
     ticks = client.market.get_ticks(["510050.SH"]).require_all()
     print(ticks["510050.SH"].last_price)
-    print(client.options.get_expiry_dates("510050.SH"))
-    print(client.system.get_health())
 ```
 
-Public models live in `qmt_rpyc.contracts.<domain>` and errors in `qmt_rpyc.contracts.errors`. Batch calls accept up to 500 distinct codes, preserving input order and per-item failures (`require_all()` raises on any item failure).
+## Everyday use
 
-```bash
-qmt-rpyc-client api list
-qmt-rpyc-client api describe market.get_ticks
-qmt-rpyc-client call --profile office market.get_ticks --payload '{"codes":["510050.SH"]}'
-qmt-rpyc-client self-test --profile office
-```
+- Run `qmt-rpyc-client update` for the standalone client or `qmt-rpyc-server update` for the managed server. After switching versions, check strategy compatibility and run `start`. Use `qmt-rpyc-server rollback` to select the previous installation. Coordinate both ends and the strategy across minor versions. See [versioning](docs/versioning.md).
+- The key grants full access. Use a trusted LAN, TLS or a VPN. Trading commands require `--confirm-trading`. Never automatically retry a transaction with an unknown outcome.
 
-- Every command supports `--help` for options and examples; `api` inspects the local contract offline (add `--json` for machine-readable output).
-- Trading CLI calls require `--confirm-trading`. Order submission does not assert a fill, and cancellation does not assert final broker cancellation.
-- With `QMT_RPYC_DEBUG=1` on the server, use `qmt-rpyc-client debug` or `DebugClient` for allowlisted read-only diagnostics. See [debug interface](docs/api/debug.md).
-
-## Cache, reliability, and security
-
-- **Persistent cache**: The server stores business tables in `%LOCALAPPDATA%\qmt-rpyc\data.sqlite3` (override via `QMT_RPYC_CACHE_PATH`). Eight read operations accept `refresh=True` for synchronous source refresh. See [persistent cache](docs/design/persistent-cache.md).
-- **Reliability**: RPC starts independently of the background QMT bridge connection and recovers automatically. Mutations are never retried after an unknown outcome. BigQMT history, financial, and index-weight downloads are compatibility no-ops. See [architecture](docs/design/architecture.md).
-- **Security**: Sockets authenticate via HMAC-SHA256 before RPyC starts, with strict JSON payloads and pickle disabled. HMAC does not encrypt traffic—deploy on a trusted internal LAN, or enable TLS/mTLS or a VPN over untrusted networks. See [SECURITY.md](SECURITY.md).
-
-## Development and testing
-
-```bash
-scripts/setup.sh && source .venv/bin/activate
-python -m pip install -e ".[server,dev]"
-python -m pytest tests/ -v -m "not live"
-bash scripts/test.sh
-```
-
-Non-live tests use a synthetic BigQMT bridge and run portably on Python 3.9+. Opt-in read-only live tests require a configured profile and `QMT_RPYC_LIVE=1` with `tests/test_live_integration.py`.
-
-This project does not distribute QMT and does not provide investment advice. [MIT License](LICENSE).
+[Architecture](docs/design/architecture.md) · [Cache](docs/design/persistent-cache.md) · [Diagnostics](docs/api/debug.md) · [Source setup and tests](https://github.com/realqiyan/qmt-rpyc/blob/master/AGENTS.md#setup-run-and-test-commands) · [MIT license](LICENSE)

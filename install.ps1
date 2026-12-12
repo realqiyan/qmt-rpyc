@@ -47,11 +47,18 @@
     }
 
     function Get-QmtLauncherPath([string] $existing) {
-        if (-not $existing) { return $bin }
+        # The server bundle also has a client launcher. Prefer a standalone
+        # client so its update command cannot switch or stop the server.
+        $front = @($bin)
+        $clientBin = Join-Path $env:LOCALAPPDATA 'qmt-rpyc-client\bin'
+        if (Test-Path -LiteralPath (Join-Path $clientBin 'qmt-rpyc-client.cmd') -PathType Leaf) {
+            $front = @($clientBin, $bin)
+        }
+        if (-not $existing) { return $front -join ';' }
         $entries = @($existing -split ';' | Where-Object {
-            [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).TrimEnd('\') -ne $bin
+            [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).TrimEnd('\') -notin $front
         })
-        return (@($bin) + $entries) -join ';'
+        return ($front + $entries) -join ';'
     }
 
     function Register-QmtLauncher {

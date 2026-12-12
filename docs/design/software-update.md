@@ -1,6 +1,6 @@
 # 本机软件升级与进程管理
 
-Windows 托管服务采用独立管理入口和并排安装。普通 Python 环境保留原地升级。两种方式都等待最终结果，排空本机在途工作，升级成功后由用户启动服务。命令示例见 [README](../../README.md)，版本配套见[版本规则](../versioning.md)。
+客户端 CLI 安装在独立的用户环境中。Windows 托管服务采用独立管理入口和并排安装，升级时排空本机在途工作，升级成功后由用户启动服务。普通 Python 环境保留原地升级。命令示例见 [README](../../README.md)，版本配套见[版本规则](../versioning.md)。
 
 ## 选择依据
 
@@ -8,13 +8,23 @@ Windows 的 console-script 启动器在执行期间可能无法被 pip 替换。
 
 托管入口独立于业务环境，可以在旧服务运行期间完成新版本安装和检查，也能在当前版本无法导入时回退。代价是额外的管理环境、保留上一版的磁盘空间和一次入口迁移。普通安装可能与其他 Python 应用共享依赖，保留其环境和导入路径。editable 安装由源码工作流管理。
 
-## 托管安装
+## 独立客户端
+
+[macOS / Linux 脚本](https://github.com/realqiyan/qmt-rpyc/blob/master/install-client.sh)和 [Windows 脚本](https://github.com/realqiyan/qmt-rpyc/blob/master/install-client.ps1)分别在 `~/.local/share/qmt-rpyc-client` 和 `%LOCALAPPDATA%\qmt-rpyc-client` 下管理 `venv` 和 `bin`。首次从 PyPI 安装最新兼容稳定版。再次运行时调用该环境的 `python -I -m qmt_rpyc.cli.client update`。脚本在检查依赖和 CLI 版本后注册入口，保留原有 `client.toml`。
+
+用户 PATH 只加入含 `qmt-rpyc-client` 的 `bin`。在 Bash 或 Zsh 中用 `source` 执行，使入口在当前终端立即生效。脚本同时为 Zsh 的 `.zshrc`，或 Bash 的 `.bashrc` 和登录配置文件添加可重复加载的 PATH 设置。Windows 写入当前用户 PATH，独立客户端优先于托管服务附带的同名命令。只有托管服务时，其自带客户端仍与服务共用版本，执行该入口的 `update` 也会升级服务。
+
+独立环境避免将服务或应用项目一同升级。代价是额外的磁盘占用，且使用 `import qmt_rpyc` 的项目仍需在各自的依赖中声明 `qmt-rpyc`。独立客户端原地更新，服务端的 `rollback` 只管理服务环境。
+
+## Windows 托管安装
 
 [在线入口](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1)直接从仓库 `master` 加载。首次安装和迁移读取最新正式 Release 的 `SHA256SUMS`，从唯一匹配的 Windows 包名取出版本，按该版本下载 ZIP，校验通过才解压运行随包安装器。固定版本下载可避免两次请求之间发布新版本造成混用。临时目录在调用结束后清理。
 
 已存在 `installation.json` 时，脚本从固定入口调用本机 `update`，无需下载 ZIP。缺少启动脚本或管理器解释器时先用正式包修复入口。否则脚本依次查找旧托管 venv、PATH 中的 `qmt-rpyc-server.exe` 和当前用户默认 Python 安装目录，最后一种情况有多个候选时由用户选择。找到旧环境就调用 `--migrate`，没有找到则首次安装。
 
-在线脚本在确认服务端版本和配置路径后，将 `bin` 放在当前进程和用户 PATH 首位，保留其他路径和原有变量引用，重复执行会去重。系统 PATH 和 PowerShell 配置文件保持不变。手动执行 ZIP 中的批处理不会设置 PATH。
+在线脚本在确认服务端版本和配置路径后，把服务命令目录放到当前进程和用户 PATH 前面。如果装有独立客户端，其命令目录排在服务命令目录之前。脚本保留其他路径和原有变量引用，重复执行会去重。系统 PATH 和 PowerShell 配置文件保持不变。手动执行 ZIP 中的批处理不会设置 PATH。
+
+也可手动解压 [Windows ZIP](https://github.com/realqiyan/qmt-rpyc/releases/latest)，在 PowerShell 中执行 `.\install-server.bat`。安装后使用 `& "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd" status` 查询状态。
 
 用户目录为 `%LOCALAPPDATA%\qmt-rpyc`。安装器使用发行包内唯一且与固定版本匹配的 wheel。缺少 wheel 时从对应官方索引下载固定版本。管理器和服务端使用各自的 Python 环境。
 
@@ -55,4 +65,4 @@ Windows 的 console-script 启动器在执行期间可能无法被 pip 替换。
 
 `start` 默认后台启动并确认 RPC 就绪，`--foreground` 供调试。`restart` 沿用运行中服务的配置和非敏感覆盖项。`stop` 默认等待请求、回复和下载 60 秒，排空超时重新开放接收。排空完成后由服务关闭连接，已关闭套接字上的轮询视为连接结束。`status` 单独报告进程和 RPC 状态，并在可用时查询业务健康信息。
 
-普通环境的两个 `update` 入口共用安装流程。Windows 使用同一解释器的 `python -m qmt_rpyc.cli.server update` 或 `python -m qmt_rpyc.cli.client update`，直接调用 exe 会输出可复制的 PowerShell 命令。先下载 wheel 和依赖，再协调本环境服务停机、离线安装和验证。安装失败时按输出修复，普通环境没有托管回退。客户端应用重新启动后加载新版本。
+普通服务端可在选定的 Python 环境中执行 `python -m pip install "qmt-rpyc[server]"`。普通环境的两个 `update` 入口共用安装流程。Windows 使用同一解释器的 `python -m qmt_rpyc.cli.server update` 或 `python -m qmt_rpyc.cli.client update`，直接调用 exe 会输出可复制的 PowerShell 命令。先下载 wheel 和依赖，再协调本环境服务停机、离线安装和验证。安装失败时按输出修复，普通环境没有托管回退。客户端应用重新启动后加载新版本。
