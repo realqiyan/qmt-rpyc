@@ -127,49 +127,14 @@ jobs:
           & "$($bundle.FullName)\install-server.bat" --migrate "$old\Scripts\qmt-rpyc-server.exe"
           if ($LASTEXITCODE) { throw 'bundled migration failed' }
 
-      - name: Check timeouts, integrity and direct PyPI migration in Windows PowerShell 5.1
+      - name: Migrate from PyPI with pip in Windows PowerShell 5.1
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:LOCALAPPDATA 'qmt-rpyc'
           $env:Path = "$env:LOCALAPPDATA\Python311\Scripts;$env:Path"
-          $scriptText = Get-Content -LiteralPath .\install.ps1 -Raw
-          function Invoke-WebRequest {
-              param([switch]$UseBasicParsing, $Uri, $OutFile, [int]$TimeoutSec)
-              if ($TimeoutSec -ne 120) { throw "expected 120 s download timeout, got $TimeoutSec" }
-              switch ($Uri) {
-                  'https://pypi.org/pypi/qmt-rpyc/json' {
-                      if ($simulateTimeout) { throw 'simulated timeout' }
-                      $wheel = @{ filename = 'qmt_rpyc-1.2.3-py3-none-any.whl'
-                                  url = 'https://files.pythonhosted.org/packages/test.whl'
-                                  digests = @{ sha256 = '0' * 64 } }
-                      @{ info = @{ name = 'qmt-rpyc'; version = '1.2.3' }; urls = @($wheel) } |
-                          ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $OutFile -Encoding Ascii
-                  }
-                  'https://files.pythonhosted.org/packages/test.whl' {
-                      Set-Content -LiteralPath $OutFile -Value 'corrupt wheel'
-                  }
-                  default { throw "unexpected URL $Uri" }
-              }
-          }
-          $before = $env:Path
-          $simulateTimeout = $true
-          try {
-              $scriptText | Invoke-Expression
-              throw 'ignored a timeout'
-          } catch {
-              if ($_.Exception.Message -notlike '*pypi.org*simulated timeout*') { throw }
-          }
-          $simulateTimeout = $false
-          try {
-              $scriptText | Invoke-Expression
-              throw 'accepted a corrupt wheel'
-          } catch {
-              if ($_.Exception.Message -notlike '*checksum mismatch*') { throw }
-          }
-          if ($before -ne $env:Path -or (Test-Path "$root\manager")) { throw 'changed state before verification' }
-          Remove-Item Function:\Invoke-WebRequest
-          $scriptText | Invoke-Expression
+          function Invoke-WebRequest { throw 'the installer must use pip to download the wheel' }
+          Get-Content -LiteralPath .\install.ps1 -Raw | Invoke-Expression
           if ((Get-Command qmt-rpyc-server).Source -ne "$root\bin\qmt-rpyc-server.cmd") { throw 'old launcher still active' }
           $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           if (($userPath -split ';')[0] -ne "$root\bin") { throw 'user PATH not registered' }
@@ -225,7 +190,6 @@ jobs:
           if ($LASTEXITCODE) { throw "reselecting the prepared release failed" }
           if ((Get-Content "$root\config.env") -ne '# preserved') { throw "configuration changed" }
           $savedPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-          function Invoke-WebRequest { throw 'managed update must not run the installer again' }
           Get-Content -LiteralPath .\install.ps1 -Raw | Invoke-Expression
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $savedPath) { throw 'changed PATH on repeat' }
           if ((Get-Command qmt-rpyc-server).Source -ne $server) { throw 'managed launcher missing' }

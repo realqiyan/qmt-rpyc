@@ -11,6 +11,11 @@
     $manager = Join-Path $root 'manager\Scripts\python.exe'
     $manifest = Join-Path $root 'installation.json'
     $downloadTimeoutSeconds = 120
+    $downloadProgressSeconds = 10
+    $index = 'https://pypi.org/simple'
+    $minimumVersion = '0.10.7'
+    $pip = @('-I', '-u', '-m', 'pip', '--isolated', '--disable-pip-version-check', '--no-input',
+             '--timeout', "$downloadTimeoutSeconds")
 
     function Invoke-QmtSetupCommand([string] $program, [string[]] $arguments) {
         & $program @arguments
@@ -84,57 +89,71 @@
         $env:Path = Get-QmtLauncherPath $env:Path
     }
 
-    function Get-QmtDownload([string] $uri, [string] $destination) {
-        $ProgressPreference = 'SilentlyContinue'
-        Write-Host "Downloading $(Split-Path -Leaf $destination) from $([uri]::new($uri).Host) (timeout: $downloadTimeoutSeconds s) ..."
-        $options = @{ UseBasicParsing = $true; Uri = $uri; OutFile = $destination; TimeoutSec = $downloadTimeoutSeconds }
-        if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey('OperationTimeoutSeconds')) {
-            $options.OperationTimeoutSeconds = $downloadTimeoutSeconds
-        }
-        try {
-            Invoke-WebRequest @options
-        } catch {
-            throw "Download failed for $uri. $($_.Exception.Message)"
-        }
-    }
-
-    function Get-QmtServerWheel([string] $directory) {
-        $metadata = Join-Path $directory 'qmt-rpyc.json'
-        Get-QmtDownload 'https://pypi.org/pypi/qmt-rpyc/json' $metadata
-        $release = Get-Content -LiteralPath $metadata -Raw -Encoding UTF8 | ConvertFrom-Json
-        $version = $release.info.version
-        if ($release.info.name -ne 'qmt-rpyc' -or $version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
-            [version]$version -lt [version]'0.10.7') {
-            throw 'Expected a stable qmt-rpyc release with managed installation support from PyPI.'
-        }
-        $filename = "qmt_rpyc-$version-py3-none-any.whl"
-        $wheels = @($release.urls | Where-Object { $_.filename -ceq $filename -and -not $_.yanked })
-        if ($wheels.Count -ne 1 -or $wheels[0].url -notmatch '^https://files\.pythonhosted\.org/packages/' -or
-            $wheels[0].digests.sha256 -notmatch '^[a-f0-9]{64}$') {
-            throw 'Expected one official qmt-rpyc wheel with a SHA256 digest from PyPI.'
-        }
-        $wheel = Join-Path $directory $filename
-        Get-QmtDownload $wheels[0].url $wheel
-        if ((Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash -ne $wheels[0].digests.sha256) {
-            throw 'PyPI wheel checksum mismatch. Installation cancelled.'
-        }
-        return @{ Path = $wheel; Version = $version }
-    }
-
-    function New-QmtManager {
-        if (Test-Path -LiteralPath $manager -PathType Leaf) { return }
-        Write-Host 'Creating the independent manager with 64-bit Python ...'
+    function Find-QmtPython {
+        if (Test-Path -LiteralPath $manager -PathType Leaf) { return $manager }
         foreach ($name in @('py.exe', 'python.exe')) {
             $runtime = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue
             if (-not $runtime) { continue }
             $flags = @()
             if ($name -eq 'py.exe') { $flags = @('-3') }
-            & $runtime.Source @flags -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) and sys.maxsize > 2**32 else 1)'
-            if ($LASTEXITCODE -ne 0) { continue }
-            Invoke-QmtSetupCommand $runtime.Source ($flags + @('-I', '-m', 'venv', (Join-Path $root 'manager')))
-            return
+            # Launch Python directly so a timeout stops pip, not just py.exe.
+            $probe = 'import json, sys; print(json.dumps(sys.executable if sys.version_info >= (3, 9) and sys.maxsize > 2**32 else None))'
+            $result = & $runtime.Source @flags -I -c $probe
+            if ($LASTEXITCODE -eq 0 -and $result) {
+                $python = $result | ConvertFrom-Json
+                if ($python) { return $python }
+            }
         }
         throw 'Install 64-bit Python 3.9 or later with venv and pip first.'
+    }
+
+    function Invoke-QmtPipDownload([string] $python, [string] $directory) {
+        # Match update: pip selects the stable wheel and checks the PyPI index hash.
+        $options = $pip + @('download', '--no-deps', '--only-binary=:all:', '--index-url', $index,
+                            '--dest', '.', "qmt-rpyc>=$minimumVersion")
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $python
+        $start.UseShellExecute = $false
+        $start.WorkingDirectory = $directory
+        $start.Arguments = $options -join ' '
+        $start.EnvironmentVariables['TEMP'] = $directory
+        $start.EnvironmentVariables['TMP'] = $directory
+
+        # pip --timeout limits socket inactivity. Also bound the entire download, including retries.
+        Write-Host "Downloading qmt-rpyc from PyPI with pip (timeout: $downloadTimeoutSeconds s) ..."
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            while ($true) {
+                $remaining = $downloadTimeoutSeconds * 1000 - $timer.ElapsedMilliseconds
+                if ($remaining -le 0) {
+                    throw "pip download timed out after $downloadTimeoutSeconds s. Check access to pypi.org and files.pythonhosted.org."
+                }
+                $wait = [Math]::Min($remaining, $downloadProgressSeconds * 1000)
+                if ($process.WaitForExit([int]$wait)) { break }
+                if ($wait -lt $remaining) {
+                    Write-Host "Waiting for pip download ($([int]$timer.Elapsed.TotalSeconds)/$downloadTimeoutSeconds s) ..."
+                }
+            }
+            if ($process.ExitCode -ne 0) {
+                throw "pip download failed (exit $($process.ExitCode)). See the pip error above."
+            }
+        } finally {
+            if (-not $process.HasExited) {
+                $process.Kill()
+                $process.WaitForExit()
+            }
+            $process.Dispose()
+        }
+    }
+
+    function Get-QmtServerWheel([string] $directory) {
+        $wheels = @(Get-ChildItem -LiteralPath $directory -File -Filter '*.whl')
+        if ($wheels.Count -ne 1 -or $wheels[0].Name -cnotmatch '^qmt_rpyc-([0-9]+\.[0-9]+\.[0-9]+)-py3-none-any\.whl$' -or
+            [version]$Matches[1] -lt [version]$minimumVersion) {
+            throw "Expected one stable qmt-rpyc wheel (version $minimumVersion or later) from PyPI."
+        }
+        return @{ Path = $wheels[0].FullName; Version = $Matches[1] }
     }
 
     function Install-QmtRelease([string[]] $installerArgs) {
@@ -142,17 +161,22 @@
         New-Item -ItemType Directory -Path $temp | Out-Null
         $savedPipConfig = $env:PIP_CONFIG_FILE
         try {
+            $python = Find-QmtPython
+            $env:PIP_CONFIG_FILE = 'nul'
+            Invoke-QmtPipDownload $python $temp
             $package = Get-QmtServerWheel $temp
-            New-QmtManager
+            if (-not (Test-Path -LiteralPath $manager -PathType Leaf)) {
+                Write-Host 'Creating the independent manager with 64-bit Python ...'
+                Invoke-QmtSetupCommand $python @('-I', '-m', 'venv', (Join-Path $root 'manager'))
+            }
             & $manager -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) and sys.maxsize > 2**32 and sys.prefix != sys.base_prefix else 1)'
             if ($LASTEXITCODE -ne 0) { throw 'The manager requires a 64-bit Python 3.9+ virtual environment.' }
-            $env:PIP_CONFIG_FILE = 'nul'
-            $pip = @('-I', '-m', 'pip', '--isolated', '--require-virtualenv', '--disable-pip-version-check', '--no-input')
+            $managerPip = $pip + @('--require-virtualenv')
             Write-Host "Installing qmt-rpyc $($package.Version) and manager dependencies from PyPI ..."
-            Invoke-QmtSetupCommand $manager ($pip + @('--timeout', "$downloadTimeoutSeconds", '--retries', '1', 'install',
-                '--force-reinstall', '--only-binary=:all:', '--index-url', 'https://pypi.org/simple',
+            Invoke-QmtSetupCommand $manager ($managerPip + @('--retries', '1', 'install',
+                '--force-reinstall', '--only-binary=:all:', '--index-url', $index,
                 ($package.Path + '[server]')))
-            Invoke-QmtSetupCommand $manager ($pip + @('check'))
+            Invoke-QmtSetupCommand $manager ($managerPip + @('check'))
 
             # Use the same verified wheel for the manager and service. Only the
             # deployment module owns draining, configuration and release selection.

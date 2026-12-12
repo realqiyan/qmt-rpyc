@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Use pip for Windows server downloads during setup and migration. Show elapsed time every 10 seconds and stop the download after 120 seconds, including retries.
+
 ## [0.10.8] - 2026-12-12
 
 - Install, migrate or update the managed Windows server with one PowerShell command. The installer verifies the PyPI wheel against its SHA-256 digest before installation.

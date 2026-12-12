@@ -18,7 +18,9 @@ Windows 的 console-script 启动器在执行期间可能无法被 pip 替换。
 
 ## Windows 托管安装
 
-[在线入口](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1)从仓库 `master` 加载。首次安装和迁移时，脚本从 PyPI 查询稳定版，下载对应的 wheel，按 PyPI 元数据校验 SHA-256。下载超时或校验失败会中止安装。校验通过后，管理器与服务端使用同一份 wheel，分别安装到各自的 Python 环境。首次安装且没有 `config.env` 时，脚本在临时目录中执行 `init`，避免导入调用目录下无关的 `.env`。
+[在线入口](https://github.com/realqiyan/qmt-rpyc/blob/master/install.ps1)从仓库 `master` 加载。首次安装、迁移和修复入口时，脚本与 `update` 一样使用 `python -m pip download` 从 PyPI 官方索引选择最新兼容稳定版。pip 可以复用本地缓存，并[校验索引提供的 SHA-256](https://pip.pypa.io/en/stable/topics/secure-installs/#using-hashes-from-pypi-or-other-index-servers)。脚本只接受一个支持托管安装的正式版 wheel。
+
+脚本为这次 `pip download` 设置 120 秒总时限，包含查询索引、下载和重试。等待期间每 10 秒显示一次已用时间。超时或校验失败时，脚本清理临时文件并退出，保留旧安装。下载成功后，管理器与服务端使用同一份 wheel，分别安装到各自的 Python 环境。首次安装且没有 `config.env` 时，脚本在临时目录中执行 `init`，避免导入调用目录下无关的 `.env`。
 
 已存在 `installation.json` 时，脚本从固定入口调用本机 `update`。缺少启动脚本或管理器解释器时先用正式包修复入口。没有安装记录时，脚本依次查找旧托管 venv、PATH 中的 `qmt-rpyc-server.exe` 和当前用户默认 Python 安装目录，最后一种情况有多个候选时由用户选择。找到旧环境就调用 `--migrate`，没有找到则首次安装。
 
