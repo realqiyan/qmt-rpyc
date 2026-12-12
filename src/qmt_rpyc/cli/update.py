@@ -1,21 +1,21 @@
-"""Local package updates shared by the client and server entry points."""
+"""Release selection, offline checks and in-place upgrades for ordinary installs."""
+from datetime import datetime, timezone
+from email.parser import BytesParser
 import importlib.metadata as metadata
-from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import zipfile
-from datetime import datetime, timezone
-from email.parser import BytesParser
 
 from packaging.version import Version
 
 from qmt_rpyc import processes
+from qmt_rpyc.installation import server_dir
 
 PYPI = 'https://pypi.org/simple'
 TESTPYPI = 'https://test.pypi.org/simple'
@@ -26,13 +26,20 @@ def add_arguments(parser):
     parser.add_argument('--version', dest='target_version', help='install this exact version, including downgrades')
 
 
-def _pip(arguments):
+def progress(args, message):
+    if not getattr(args, 'compact', False) and sys.stderr.isatty():
+        print(message, file=sys.stderr, flush=True)
+
+
+def _pip(arguments, *, python=None):
     # A user's extra-index-url/find-links must not mix the two official sources.
     env = {key: value for key, value in os.environ.items() if not key.startswith('PIP_')}
-    env['PIP_CONFIG_FILE'] = os.devnull
+    env.update(PIP_CONFIG_FILE=os.devnull, PYTHONIOENCODING='utf-8')
+    env.pop('PYTHONPATH', None)
     result = subprocess.run(
-        [sys.executable, '-m', 'pip', '--disable-pip-version-check', *arguments],
-        env=env, capture_output=True, text=True,
+        [str(python or sys.executable), '-m', 'pip', '--disable-pip-version-check', '--no-input', *arguments],
+        env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=600,
+        cwd=processes.runtime_dir(),
     )
     if result.returncode:
         raise RuntimeError('pip failed:\n' + (result.stderr or result.stdout).strip())
@@ -43,7 +50,6 @@ def _installed():
     direct = distribution.read_text('direct_url.json')
     if direct and json.loads(direct).get('dir_info', {}).get('editable'):
         raise RuntimeError('Editable installation: update the source with Git and rerun scripts/setup instead.')
-    # Legacy editable installs can predate direct_url.json.
     if any(Path(entry, 'qmt-rpyc.egg-link').exists() or
            Path(entry, 'qmt_rpyc.egg-link').exists() for entry in sys.path):
         raise RuntimeError('Editable installation: update the source with Git instead.')
@@ -61,48 +67,88 @@ def _wheel_version(path):
     return Version(info['Version'])
 
 
-def _verify(target, server):
-    # Use only commands that also exist in releases predating process management.
+def download(args, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    target = Version(args.target_version) if args.target_version is not None else None
+    pre = target.is_prerelease if target else args.pre
+    source = TESTPYPI if pre else PYPI
+    requirement = 'qmt-rpyc' + ('==' + str(target) if target else '')
+    progress(args, 'Downloading {} from {} ...'.format(requirement, source))
+    options = ['download', '--no-deps', '--only-binary=:all:', '--index-url', source,
+               '--dest', str(directory), requirement]
+    if pre:
+        options.append('--pre')
+    _pip(options)
+    wheels = list(directory.glob('*.whl'))
+    if len(wheels) != 1:
+        raise RuntimeError('Expected exactly one qmt-rpyc wheel')
+    selected = _wheel_version(wheels[0])
+    if target and selected != target:
+        raise RuntimeError('Downloaded version differs from requested version')
+    return wheels[0], selected, source
+
+
+def _verify(target, server, *, python=None):
+    # Test the installed code in a fresh process, without requiring RPC or QMT.
     code = ('import importlib.metadata as m; '
             'from qmt_rpyc.version import __version__; '
-            'assert m.version("qmt-rpyc") == __version__; print(__version__)')
-    environment = dict(os.environ)
+            'print(m.version("qmt-rpyc"), __version__)')
+    if server and target.major == 0 and target.minor >= 7:
+        code += '''
+import dotenv
+from qmt_rpyc.contracts.operations import CONTRACT_VERSION
+from qmt_rpyc.adapters.bigqmt.bridge_queue import BRIDGE_VERSION
+if CONTRACT_VERSION != BRIDGE_VERSION or CONTRACT_VERSION != int(__version__.split('.')[1]):
+    raise RuntimeError("Inconsistent contract and BigQMT bridge versions")
+'''
+    command = [str(python), '-I'] if python else [sys.executable]
+    environment = dict(os.environ, PYTHONIOENCODING='utf-8')
     environment.pop('PYTHONPATH', None)
-    options = dict(capture_output=True, text=True, cwd=processes.runtime_dir(),
-                   env=environment, timeout=30)
-    result = subprocess.run([sys.executable, '-c', code], **options)
-    if result.returncode or Version(result.stdout.strip()) != target:
-        raise RuntimeError('Installed version verification failed: ' + result.stderr.strip())
+    options = dict(capture_output=True, encoding='utf-8', errors='replace',
+                   cwd=processes.runtime_dir(), env=environment, timeout=30)
+    result = subprocess.run([*command, '-c', code], **options)
+    if result.returncode or result.stdout.split() != [str(target), str(target)]:
+        raise RuntimeError('Installed version verification failed: ' + (result.stderr or result.stdout).strip())
     modules = ['qmt_rpyc.cli.client']
     if server:
         modules.append('qmt_rpyc.cli.server')
     for module in modules:
         for flag in ('--help', '--version'):
-            command = 'from {} import main; raise SystemExit(main([{}]))'.format(module, repr(flag))
-            result = subprocess.run([sys.executable, '-c', command], **options)
+            result = subprocess.run([*command, '-m', module, flag], **options)
             if result.returncode:
                 raise RuntimeError('{} {} failed: {}'.format(module, flag, result.stderr.strip()))
+
+
+def shell_command(parts):
+    if os.name == 'nt':
+        # A quoted executable path in PowerShell needs the call operator.
+        return '& ' + ' '.join("'" + str(part).replace("'", "''") + "'" for part in parts)
+    return shlex.join([str(part) for part in parts])
 
 
 def _steps(server, config):
     if not server:
         return ['Restart applications using qmt-rpyc to load the installed version.']
-    executable = str(Path(sys.executable).parent / (
-        'qmt-rpyc-server.exe' if os.name == 'nt' else 'qmt-rpyc-server'))
-    return ['"{}" --config "{}" start'.format(executable, config)]
+    return [shell_command([sys.executable, '-m', 'qmt_rpyc.cli.server', '--config', config, 'start'])]
 
 
-def perform(args, server=False, config=None, locked=False):
+def backup(config):
+    if config and Path(config).exists():
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')
+        shutil.copy2(config, str(config) + '.backup-' + stamp)
+
+
+def perform(args, server=False, config=None):
     phase = 'preparation'
     stopped = False
-    with nullcontext() if locked else processes.command_lock():
+    with processes.command_lock(action='update'):
         current = _installed()
-        explicit = getattr(args, 'target_version', None)
-        target = Version(explicit) if explicit else None
-        pre = target.is_prerelease or target.is_devrelease if target else args.pre
-        state = processes.read_state()
-        server = server or bool(state.get('config')) or processes.running()
-        config = state.get('config') or config
+        running = processes.running()
+        state = processes.read_state() if running else {}
+        server = server or running
+        config = config or state.get('config')
+        if server and not running and not config:
+            config = str(server_dir() / 'config.env')
         if server and not config:
             raise RuntimeError('Server configuration is unknown; use qmt-rpyc-server --config PATH update')
         steps = _steps(server, config)
@@ -110,46 +156,30 @@ def perform(args, server=False, config=None, locked=False):
         try:
             with tempfile.TemporaryDirectory(prefix='qmt-rpyc-update-') as directory:
                 root = Path(directory)
-                package_dir = root / 'package'
-                package_dir.mkdir()
-                requirement = 'qmt-rpyc' + ('==' + str(target) if target else '')
-                options = ['download', '--no-deps', '--only-binary=:all:',
-                           '--index-url', TESTPYPI if pre else PYPI,
-                           '--dest', str(package_dir), requirement]
-                if pre:
-                    options.append('--pre')
-                _pip(options)
-                wheels = list(package_dir.glob('*.whl'))
-                if len(wheels) != 1:
-                    raise RuntimeError('Expected exactly one qmt-rpyc wheel')
-                wheel = wheels[0]
-                selected = _wheel_version(wheel)
-                if target and selected != target:
-                    raise RuntimeError('Downloaded version differs from requested version')
-                if selected == current or (target is None and selected < current):
+                wheel, target, source = download(args, root / 'package')
+                if target == current or (args.target_version is None and target < current):
                     return dict(status='unchanged', version=str(current), server_stopped=False)
-                target = selected
                 recovery_dir = processes.runtime_dir() / 'recovery'
                 recovery = [
-                    subprocess.list2cmdline([sys.executable, '-m', 'pip', 'download', '--no-deps',
-                                            '--only-binary=:all:', '--index-url', TESTPYPI if pre else PYPI,
-                                            '--dest', str(recovery_dir), 'qmt-rpyc==' + str(target)]),
-                    subprocess.list2cmdline([sys.executable, '-m', 'pip', 'install', '--index-url', PYPI,
-                                            str(recovery_dir / wheel.name) + ('[server]' if server else '')]),
+                    shell_command([sys.executable, '-m', 'pip', 'download', '--no-deps',
+                                   '--only-binary=:all:', '--index-url', source,
+                                   '--dest', recovery_dir, 'qmt-rpyc==' + str(target)]),
+                    shell_command([sys.executable, '-m', 'pip', 'install', '--index-url', PYPI,
+                                   str(recovery_dir / wheel.name) + ('[server]' if server else '')]),
                 ]
-                # Resolve and fetch dependencies before interrupting a running server.
                 artifact = str(wheel) + ('[server]' if server else '')
                 dependencies = root / 'dependencies'
+                progress(args, 'Downloading dependencies ...')
                 _pip(['download', '--only-binary=:all:', '--index-url', PYPI,
                       '--dest', str(dependencies), artifact])
-                if config and Path(config).exists():
-                    stamp = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')
-                    shutil.copy2(config, str(config) + '.backup-' + stamp)
+                backup(config)
                 phase = 'stopping'
-                if processes.running():
+                if running:
+                    progress(args, 'Draining the local service ...')
                     processes.stop()
                     stopped = True
                 phase = 'installation'
+                progress(args, 'Installing {} ...'.format(target))
                 _pip(['install', '--no-index', '--find-links', str(dependencies),
                       '--upgrade', '--upgrade-strategy', 'only-if-needed', artifact])
                 phase = 'verification'
@@ -164,155 +194,12 @@ def perform(args, server=False, config=None, locked=False):
                     compatibility='Check matching client/server and BigQMT strategy versions before starting.')
 
 
-def _windows_parent_map(kernel):
-    """Return {pid: ppid} snapshot via CreateToolhelp32Snapshot."""
-    import ctypes
-    from ctypes import wintypes
-
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ('dwSize', wintypes.DWORD),
-            ('cntUsage', wintypes.DWORD),
-            ('th32ProcessID', wintypes.DWORD),
-            ('th32DefaultHeapID', ctypes.c_size_t),
-            ('th32ModuleID', wintypes.DWORD),
-            ('cntThreads', wintypes.DWORD),
-            ('th32ParentProcessID', wintypes.DWORD),
-            ('pcPriClassBase', wintypes.LONG),
-            ('dwFlags', wintypes.DWORD),
-            ('szExeFile', wintypes.WCHAR * 260),
-        ]
-
-    kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    kernel.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    kernel.Process32FirstW.restype = wintypes.BOOL
-    kernel.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    kernel.Process32NextW.restype = wintypes.BOOL
-
-    parents = {}
-    snapshot = kernel.CreateToolhelp32Snapshot(0x00000002, 0)
-    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
-        return parents
-    try:
-        entry = PROCESSENTRY32W()
-        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-        if kernel.Process32FirstW(snapshot, ctypes.byref(entry)):
-            while True:
-                parents[entry.th32ProcessID] = entry.th32ParentProcessID
-                if not kernel.Process32NextW(snapshot, ctypes.byref(entry)):
-                    break
-    finally:
-        kernel.CloseHandle(snapshot)
-    return parents
-
-
-def _windows_parent_wait():
-    """Wait for Python, any venv redirector, and the console-script launcher."""
-    import ctypes
-    from ctypes import wintypes
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
-                                                wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-
-    def image_name(pid):
-        handle = kernel.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return None
-        try:
-            length = wintypes.DWORD(32768)
-            path = ctypes.create_unicode_buffer(length.value)
-            if kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(length)):
-                return Path(path.value).name.lower()
-            return None
-        finally:
-            kernel.CloseHandle(handle)
-
-    pids = [os.getpid()]
-    parent_map = _windows_parent_map(kernel)
-    current = os.getppid()
-    seen = {os.getpid()}
-    for _ in range(3):
-        if not current or current in seen:
-            break
-        seen.add(current)
-        name = image_name(current)
-        if name in ('qmt-rpyc-client.exe', 'qmt-rpyc-server.exe'):
-            pids.append(current)
-            break
-        if name in ('python.exe', 'pythonw.exe'):
-            pids.append(current)
-            current = parent_map.get(current, 0)
-            continue
-        break
-    return pids
-
-
-def _wait_windows_processes(pids):
-    import ctypes
-    from ctypes import wintypes
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel.WaitForSingleObject.restype = wintypes.DWORD
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    for pid in pids:
-        handle = kernel.OpenProcess(0x00100000, False, pid)
-        if not handle and ctypes.get_last_error() != 87:
-            raise OSError(ctypes.get_last_error(), 'Cannot wait for the old command process')
-        if handle:
-            try:
-                if kernel.WaitForSingleObject(handle, 30000) != 0:
-                    raise RuntimeError('Updater could not wait for the old command to exit')
-            finally:
-                kernel.CloseHandle(handle)
-
-
 def execute(args, server=False, config=None):
-    if os.name != 'nt':
-        return perform(args, server, config)
-    _installed()  # Reject source installs before scheduling any work.
-    if args.target_version:
-        Version(args.target_version)
-    directory = Path(tempfile.mkdtemp(prefix='update-', dir=processes.runtime_dir()))
-    job = directory / 'job.json'
-    job.write_text(json.dumps(dict(pre=args.pre, target_version=args.target_version,
-                                  server=server, config=config, wait=_windows_parent_wait())), encoding='utf-8')
-    log = directory / 'result.log'
-    with log.open('wb') as output:
-        child = subprocess.Popen([sys.executable, '-u', '-m', 'qmt_rpyc.cli.update', str(job)],
-                                 stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
-    deadline = time.monotonic() + 10
-    while not job.with_suffix('.ready').exists():
-        if child.poll() is not None or time.monotonic() >= deadline:
-            raise RuntimeError('Update worker did not start; inspect {}'.format(log))
-        time.sleep(.05)
-    return dict(status='scheduled', log=str(log),
-                message='The worker will update after this command exits and releases the Windows launcher. '
-                        'Read the log for the final result and recommended next commands; the service is not started.',
-                next_steps=['Get-Content -LiteralPath "{}" -Wait'.format(log)])
-
-
-def _worker(job):
-    import argparse
-    value = json.loads(job.read_text(encoding='utf-8'))
-    try:
-        with processes.command_lock():
-            job.with_suffix('.ready').touch()
-            _wait_windows_processes(value['wait'])
-            result = perform(argparse.Namespace(pre=value['pre'], target_version=value['target_version']),
-                             value['server'], value['config'], locked=True)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    except Exception as exc:
-        print(json.dumps(dict(status='error', message=str(exc)), ensure_ascii=False, indent=2))
-        return 1
-
-
-if __name__ == '__main__':
-    sys.exit(_worker(Path(sys.argv[1])))
+    if os.name == 'nt':
+        _installed()
+        module = 'qmt_rpyc.cli.server' if server else 'qmt_rpyc.cli.client'
+        if getattr(getattr(sys.modules['__main__'], '__spec__', None), 'name', '') != module:
+            command = [sys.executable, '-m', module, *sys.argv[1:]]
+            raise RuntimeError('The Windows console launcher cannot replace itself. '
+                               'Run this command in PowerShell: {}'.format(shell_command(command)))
+    return perform(args, server, config)

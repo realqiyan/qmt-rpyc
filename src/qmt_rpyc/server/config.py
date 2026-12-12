@@ -8,18 +8,12 @@ from qmt_rpyc.adapters.bigqmt.bridge_queue import MAX_WAIT_SECONDS
 from qmt_rpyc.adapters.bigqmt.transport import DEFAULT_REQUEST_TIMEOUT
 from qmt_rpyc.adapters.bigqmt.winpipe import DEFAULT_PIPE, pipe_path
 from qmt_rpyc.adapters.registry import DEFAULT_ADAPTER, select_adapter
+from qmt_rpyc.installation import server_dir as default_server_dir
 
 
 _WINDOWS = os.name == "nt"
 DEFAULT_PORT = 18812
 DEFAULT_WORKERS = 8
-
-
-def default_server_dir():
-    base = os.environ.get("LOCALAPPDATA")
-    if base:
-        return Path(base) / "qmt-rpyc"
-    return Path.home() / ".qmt-rpyc"
 
 
 def default_config_path():

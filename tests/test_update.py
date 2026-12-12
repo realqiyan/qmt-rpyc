@@ -15,7 +15,7 @@ from qmt_rpyc.cli import update
 
 @pytest.fixture
 def environment(tmp_path, monkeypatch):
-    monkeypatch.setattr(processes, 'runtime_dir', lambda: tmp_path)
+    monkeypatch.setattr(processes, 'runtime_dir', lambda prefix=None: tmp_path)
     monkeypatch.setattr(update, '_installed', lambda: Version('0.8.0'))
     monkeypatch.setattr(processes, 'read_state', lambda: {})
     monkeypatch.setattr(processes, 'running', lambda: False)
@@ -128,13 +128,13 @@ def test_editable_rejected_before_any_download(monkeypatch, tmp_path):
         def read_text(self, name):
             return json.dumps({'dir_info': {'editable': True}})
     monkeypatch.setattr(update.metadata, 'distribution', lambda name: Distribution())
-    monkeypatch.setattr(processes, 'runtime_dir', lambda: tmp_path)
+    monkeypatch.setattr(processes, 'runtime_dir', lambda prefix=None: tmp_path)
     monkeypatch.setattr(update, '_pip', lambda *args: pytest.fail('must not run pip'))
     with pytest.raises(RuntimeError, match='Git'):
         update.perform(args())
 
 
-def test_pip_ignores_user_package_sources(monkeypatch):
+def test_pip_ignores_user_package_sources(monkeypatch, local_runtime):
     monkeypatch.setenv('PIP_EXTRA_INDEX_URL', 'https://invalid.test/simple')
     captured = []
     def run(command, **kwargs):
@@ -151,63 +151,34 @@ def test_fresh_process_verification_calls_both_clis(monkeypatch, local_runtime):
     def run(command, **kwargs):
         assert kwargs["cwd"] == local_runtime
         calls.append(command)
-        return subprocess.CompletedProcess(command, 0, '0.8.0\n', '')
+        return subprocess.CompletedProcess(command, 0, '0.8.0 0.8.0\n', '')
     monkeypatch.setattr(update.subprocess, 'run', run)
     update._verify(Version('0.8.0'), True)
     assert len(calls) == 5
-    assert all('-c' in call for call in calls)
-    assert sum('qmt_rpyc.cli.client' in call[-1] for call in calls) == 2
-    assert sum('qmt_rpyc.cli.server' in call[-1] for call in calls) == 2
+    assert '-c' in calls[0]
+    assert sum('qmt_rpyc.cli.client' in call for call in calls) == 2
+    assert sum('qmt_rpyc.cli.server' in call for call in calls) == 2
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='Windows executable handoff')
-def test_windows_update_worker_waits_for_original_command_and_writes_result(tmp_path):
-    """Exercise the real helper handoff; mock only the package installation."""
-    import sys
-    import time
-    source = str(Path(__file__).resolve().parents[1] / 'src')
-    worker_code = '''
-import sys
-from pathlib import Path
-from qmt_rpyc.cli import update
-update.perform = lambda *a, **k: {'status': 'updated', 'next_steps': ['example start']}
-sys.exit(update._worker(Path(sys.argv[1])))
-'''
-    parent_code = '''
-import json, subprocess, sys
-from argparse import Namespace
-from packaging.version import Version
-from qmt_rpyc.cli import update
-update._installed = lambda: Version('0.8.0')
-original = subprocess.Popen
-worker = sys.argv[1]
-def spawn(command, **kwargs):
-    return original([sys.executable, '-u', '-c', worker, command[-1]], **kwargs)
-update.subprocess.Popen = spawn
-result = update.execute(Namespace(pre=False, target_version=None))
-print(json.dumps(result), flush=True)
-'''
-    from pip._vendor.distlib.scripts import ScriptMaker
-    (tmp_path / 'handoff.py').write_text('def main():\n' + ''.join(
-        '    ' + line + '\n' for line in parent_code.splitlines()), encoding='utf-8')
-    maker = ScriptMaker(None, str(tmp_path))
-    maker.executable = sys.executable
-    maker.variants = {''}
-    maker.make('qmt-rpyc-client = handoff:main')
-    result = subprocess.run([str(tmp_path / 'qmt-rpyc-client.exe'), worker_code],
-                            env={**os.environ, 'LOCALAPPDATA': str(tmp_path),
-                                 'PYTHONPATH': str(tmp_path) + os.pathsep + source},
-                            capture_output=True, text=True, timeout=15)
-    assert result.returncode == 0, result.stderr
-    scheduled = json.loads(result.stdout)
-    assert scheduled['status'] == 'scheduled'
-    log = Path(scheduled['log'])
-    assert len(json.loads((log.parent / 'job.json').read_text())['wait']) == 2
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        content = log.read_text(encoding='utf-8')
-        if '"updated"' in content:
-            break
-        time.sleep(.05)
-    assert json.loads(log.read_text(encoding='utf-8')) == {
-        'status': 'updated', 'next_steps': ['example start']}
+def test_stopped_service_explicit_config_overrides_stale_state(environment, monkeypatch):
+    current = environment / 'current.env'
+    old = environment / 'stale.env'
+    current.write_text('current')
+    old.write_text('stale')
+    monkeypatch.setattr(processes, 'read_state', lambda: dict(config=str(old)))
+    fake_packages(monkeypatch)
+    result = update.perform(args(), True, str(current))
+    assert str(current) in result['next_steps'][0]
+    assert list(environment.glob('current.env.backup-*'))
+    assert not list(environment.glob('stale.env.backup-*'))
+
+
+def test_windows_exe_gives_same_interpreter_command_without_scheduling(environment, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(update, 'os', SimpleNamespace(name='nt'))
+    monkeypatch.setattr(update.sys, 'argv', ['qmt-rpyc-server', '--config', "a b's.env", 'update', '--pre'])
+    monkeypatch.setattr(update, 'perform', lambda *a: pytest.fail('cannot overwrite the active launcher'))
+    with pytest.raises(RuntimeError, match='PowerShell') as exc:
+        update.execute(args(pre=True), server=True)
+    assert "'qmt_rpyc.cli.server' '--config' 'a b''s.env' 'update' '--pre'" in str(exc.value)
+    assert not list(environment.iterdir())

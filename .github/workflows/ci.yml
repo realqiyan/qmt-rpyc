@@ -85,3 +85,48 @@ jobs:
         with:
           name: distributions
           path: dist/*
+
+  windows-install:
+    name: Windows managed install and rollback
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist
+      - name: Migrate an existing Python installation and exercise the stable launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'test 用户'
+          $root = Join-Path $env:LOCALAPPDATA 'qmt-rpyc'
+          $old = Join-Path $env:LOCALAPPDATA 'Python311'
+          $wheel = (Get-Item dist\*.whl).FullName
+          Copy-Item install-server.bat,verify-install.py dist
+          python -m venv $old
+          if ($LASTEXITCODE) { throw "venv creation failed" }
+          & "$old\Scripts\python.exe" -m pip install "$wheel[server]"
+          if ($LASTEXITCODE) { throw "legacy installation failed" }
+          New-Item -ItemType Directory -Force $root | Out-Null
+          Set-Content "$root\config.env" '# preserved' -Encoding utf8
+          & .\dist\install-server.bat --migrate "$old\Scripts\qmt-rpyc-server.exe"
+          if ($LASTEXITCODE) { throw "migration failed" }
+          $server = "$root\bin\qmt-rpyc-server.cmd"
+          & $server --version
+          if ($LASTEXITCODE) { throw "server launcher failed" }
+          & "$root\bin\qmt-rpyc-client.cmd" --version
+          if ($LASTEXITCODE) { throw "client launcher failed" }
+          & $server update --version invalid
+          if ($LASTEXITCODE -ne 1) { throw "launcher lost failing exit code" }
+          $result = & $server --compact rollback
+          if ($LASTEXITCODE -or ($result | ConvertFrom-Json).status -ne 'rolled_back') { throw "rollback failed" }
+          $selection = Get-Content "$root\installation.json" -Raw | ConvertFrom-Json
+          if ($selection.active.external_prefix -ne $old) { throw "rollback did not select original Python" }
+          & $server rollback
+          if ($LASTEXITCODE) { throw "reselecting the prepared release failed" }
+          if ((Get-Content "$root\config.env") -ne '# preserved') { throw "configuration changed" }

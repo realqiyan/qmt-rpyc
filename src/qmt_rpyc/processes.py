@@ -1,6 +1,9 @@
 """Per-environment local process control, independent of business RPC and SDKs."""
+from contextlib import contextmanager, ExitStack
+import errno
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -12,6 +15,12 @@ import threading
 import time
 
 from platformdirs import user_state_dir
+
+from qmt_rpyc.installation import require_active
+
+
+class LockBusyError(RuntimeError):
+    """Another process holds an OS lock in this environment."""
 
 
 class FileLock:
@@ -30,15 +39,20 @@ class FileLock:
                     self.file.write(b'0')
                     self.file.flush()
                 self.file.seek(0)
-                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
+            try:
+                if os.name == 'nt':
+                    msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                raise LockBusyError('Another process owns {}'.format(self.path)) from exc
+        except BaseException:
             self.file.close()
             self.file = None
-            raise RuntimeError('Another server or management command owns {}'
-                               .format(self.path)) from exc
+            raise
         return self
 
     def __exit__(self, *args):
@@ -47,8 +61,8 @@ class FileLock:
             self.file = None
 
 
-def runtime_dir():
-    identity = os.path.normcase(os.path.realpath(sys.prefix))
+def runtime_dir(prefix=None):
+    identity = os.path.normcase(os.path.realpath(sys.prefix if prefix is None else prefix))
     key = hashlib.sha256(identity.encode('utf-8')).hexdigest()[:24]
     local = os.environ.get('LOCALAPPDATA') if os.name == 'nt' else None
     base = Path(local) / 'qmt-rpyc' / 'state' if local else Path(user_state_dir('qmt-rpyc', appauthor=False))
@@ -59,25 +73,50 @@ def runtime_dir():
     return path
 
 
-def command_lock():
-    return FileLock(runtime_dir() / 'command.lock')
+@contextmanager
+def command_lock(prefix=None, *, action='management'):
+    directory = runtime_dir(prefix)
+    owner = directory / 'command.owner'
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(FileLock(directory / 'command.lock'))
+        except LockBusyError as exc:
+            try:
+                detail = ' Last recorded operation: ' + owner.read_text(encoding='ascii').strip() + '.'
+            except FileNotFoundError:
+                detail = ''
+            except (OSError, ValueError) as error:
+                detail = ' Could not read command details: {}.'.format(error)
+            raise LockBusyError('{}.{detail} Wait for the active management command to finish '
+                                'before retrying. Leave the lock file in place.'.format(exc, detail=detail)) from exc
+        if prefix is None:
+            require_active()
+        # Diagnostic only. The OS lock is still authoritative after a crash.
+        owner.write_text('{} (PID {})'.format(action, os.getpid()), encoding='ascii')
+        try:
+            yield
+        finally:
+            try:
+                owner.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning('Could not clear %s', owner, exc_info=True)
 
 
-def instance_lock():
-    return FileLock(runtime_dir() / 'instance.lock')
+def instance_lock(prefix=None):
+    return FileLock(runtime_dir(prefix) / 'instance.lock')
 
 
-def running():
+def running(prefix=None):
     try:
-        with instance_lock():
+        with instance_lock(prefix):
             return False
-    except RuntimeError:
+    except LockBusyError:
         return True
 
 
-def read_state():
+def read_state(prefix=None):
     try:
-        return json.loads((runtime_dir() / 'process.json').read_text(encoding='utf-8'))
+        return json.loads((runtime_dir(prefix) / 'process.json').read_text(encoding='utf-8'))
     except FileNotFoundError:
         return {}
 
@@ -99,9 +138,9 @@ def _receive(connection):
     return json.loads(line)
 
 
-def request(command, timeout=60):
-    state = read_state()
-    if not running():
+def request(command, timeout=60, *, prefix=None):
+    state = read_state(prefix)
+    if not running(prefix):
         return {'status': 'stopped', 'rpc_ready': False}
     if 'port' not in state:
         raise RuntimeError('Server is starting; local control is not ready')
@@ -125,16 +164,16 @@ def status():
                 'control_error': str(exc), 'log': str(runtime_dir() / 'server.log')}
 
 
-def stop(timeout=60):
+def stop(timeout=60, *, prefix=None):
     if not 0 < timeout <= 3600:
         raise ValueError("Stop timeout must be between 0 and 3600 seconds")
-    if not running():
+    if not running(prefix):
         return {'status': 'stopped', 'rpc_ready': False}
-    response = request('stop', timeout)
+    response = request('stop', timeout, prefix=prefix)
     if response.get('status') != 'stopping':
         raise RuntimeError(response.get('message', 'Unable to stop server'))
     deadline = time.monotonic() + 15
-    while running():
+    while running(prefix):
         if time.monotonic() >= deadline:
             raise RuntimeError('Requests drained but server cleanup has not exited; '
                                'installation cancelled. Inspect server.log and status.')
@@ -146,7 +185,10 @@ def launch(config, verbose=False, timeout=30, environment=None):
     if running():
         raise RuntimeError('This Python environment already has a running server')
     config = str(Path(config).expanduser().resolve())
-    command = [sys.executable, '-m', 'qmt_rpyc.server.managed', '--config', config]
+    command = [sys.executable]
+    if sys.flags.isolated:
+        command.append('-I')
+    command.extend(['-m', 'qmt_rpyc.server.managed', '--config', config])
     if verbose:
         command.append('--verbose')
     options = {}

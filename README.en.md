@@ -2,7 +2,7 @@
 
 A typed Python bridge to full QMT (BigQMT). The Windows server connects to full QMT via a generated GBK Python 3.6 strategy over a local Windows named pipe; the client runs on Linux, macOS, and Windows.
 
-Current version: **0.10.6** (matching client, server, and strategy builds are recommended).
+Current version: **0.10.7** (matching client, server, and strategy builds are recommended).
 [中文](README.md) · [Architecture](docs/design/architecture.md) · [API Contract](docs/api/contract.md) · [Versioning](docs/versioning.md) · [Persistent Cache](docs/design/persistent-cache.md) · [Local Updates](docs/design/software-update.md) · [Security](SECURITY.md)
 
 ## Installation and configuration
@@ -12,7 +12,7 @@ Both client and Windows server require Python 3.9+ (64-bit Python 3.9+ on Window
 ### Client
 
 ```bash
-python -m pip install "qmt-rpyc==0.10.6"
+python -m pip install "qmt-rpyc==0.10.7"
 qmt-rpyc-client init --profile office --host <server-ip>
 export QMT_RPYC_AUTH_KEY='<server-auth-key>'
 qmt-rpyc-client check --profile office
@@ -22,26 +22,36 @@ Profiles store non-secret connection settings by default and read `QMT_RPYC_AUTH
 
 ### Windows server
 
-**First installation (recommended)**: Extract the full Windows Release ZIP and run `install-server.bat`. It prefers a single adjacent wheel, otherwise installs the pinned PyPI release `0.10.6` into `%LOCALAPPDATA%\qmt-rpyc\venv` and initializes configuration.
+Extract the Windows ZIP with the managed installer. For a **new installation**, run `install-server.bat`. The installer prefers the bundled wheel, otherwise it downloads the pinned release. It preserves existing configuration.
+
+For an **existing installation**, migrate once from PowerShell in the extracted directory. Use the first command for a pip installation on PATH, or the second for the old managed venv.
+
+```powershell
+.\install-server.bat --migrate (Get-Command qmt-rpyc-server).Source
+# OR
+.\install-server.bat --migrate
+```
 
 Alternatively, install from PyPI or a source checkout:
 
 ```bat
 REM Install from PyPI
-py -3 -m pip install "qmt-rpyc[server]==0.10.6"
+py -3 -m pip install "qmt-rpyc[server]==0.10.7"
 
 REM Editable source setup (creates .venv and uses repository .env)
 scripts\setup.bat
 .venv\Scripts\qmt-rpyc-server.exe --config .env start
 ```
 
-Manage an installed server with the following commands (`start` runs in the background; use `--foreground` for console debugging; one server instance per virtual environment):
+Use the stable launcher after installation or migration. The alias applies to the current PowerShell session. For future sessions put `%LOCALAPPDATA%\qmt-rpyc\bin` before the original Python Scripts directory on PATH. The installer leaves PATH unchanged.
 
-```bat
-"%LOCALAPPDATA%\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe" start
-"%LOCALAPPDATA%\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe" status
-"%LOCALAPPDATA%\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe" stop
-"%LOCALAPPDATA%\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe" restart
+```powershell
+Set-Alias qmt-rpyc-server "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd"
+qmt-rpyc-server --version
+qmt-rpyc-server start
+qmt-rpyc-server status
+qmt-rpyc-server stop
+qmt-rpyc-server restart
 ```
 
 The managed server config defaults to `%LOCALAPPDATA%\qmt-rpyc\config.env` (override with `--config PATH`; environment variables override file values; see `.env.example`).
@@ -51,7 +61,7 @@ The managed server config defaults to `%LOCALAPPDATA%\qmt-rpyc\config.env` (over
 The Windows Release ZIP bundles a GBK `bigqmt_strategy.py` using the default pipe name. To use a custom pipe or regenerate after an upgrade (no source checkout or running QMT required):
 
 ```powershell
-$serverExe = "$env:LOCALAPPDATA\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe"
+$serverExe = "$env:LOCALAPPDATA\qmt-rpyc\bin\qmt-rpyc-server.cmd"
 & $serverExe qmt generate --output .\bigqmt_strategy.py --force
 ```
 
@@ -59,15 +69,18 @@ Copy the file into full QMT preserving **GBK encoding** and run it as a standalo
 
 ## Local upgrades
 
-```bash
-qmt-rpyc-client update                    # Latest stable release on PyPI
-qmt-rpyc-server update --pre              # Prerelease from TestPyPI
-qmt-rpyc-server update --version 0.10.6   # Specific version (downgrades allowed)
+```powershell
+qmt-rpyc-server update
+qmt-rpyc-server update --pre
+qmt-rpyc-server update --version 0.10.7
+qmt-rpyc-server rollback
 ```
 
-- Updates affect only the current local Python environment; editable installs must be updated via Git.
-- Upgrades drain and stop a running local server and **never auto-restart** it. On Windows, the command returns `scheduled` with a log path; inspect the log to confirm completion, regenerate/replace the QMT strategy if needed, then run `start`.
-- Coordinate client, server, and BigQMT strategy upgrades across MINOR versions. See [local update design](docs/design/software-update.md) and [versioning](docs/versioning.md).
+The managed launcher installs and verifies the candidate while the old service is available. It then drains, stops and switches versions. The terminal reports the final result. `unchanged` preserves the service state. After `updated` or `rolled_back`, check the matching BigQMT strategy and run `check` and `start`. Rollback selects the previous local environment and keeps configuration and cache data. If another command holds `command.lock`, wait for it to finish. Keep the lock file in place.
+
+The default channel is PyPI stable. `--pre` uses TestPyPI and `--version` allows exact downgrades. For a MINOR version change, coordinate client, server and strategy. To repair only the manager from a new ZIP, close other management commands and run `install-server.bat --repair-manager`.
+
+Ordinary installations update in place. On Windows run `python -m qmt_rpyc.cli.client update` or `python -m qmt_rpyc.cli.server update` with the intended interpreter. Linux and macOS also support `qmt-rpyc-client update`. Use Git for editable installations. See [local update design](docs/design/software-update.md) and [versioning](docs/versioning.md).
 
 ## Python and CLI usage
 

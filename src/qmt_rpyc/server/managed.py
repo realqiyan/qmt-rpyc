@@ -6,6 +6,7 @@ import sys
 import threading
 
 from qmt_rpyc import processes
+from qmt_rpyc.installation import require_active
 from qmt_rpyc.server.draining import RequestGate
 
 
@@ -56,8 +57,9 @@ class Runtime:
 def run(config, verbose=False, foreground=False):
     from qmt_rpyc.server.main import main
     with ExitStack() as stack:
-        with processes.command_lock() if foreground else nullcontext():
+        with processes.command_lock(action='start') if foreground else nullcontext():
             stack.enter_context(processes.instance_lock())
+            require_active()
             runtime = Runtime(foreground=foreground)
             # Never persist secrets such as QMT_RPYC_AUTH_KEY to process.json.
             overrides = {key: value for key, value in os.environ.items()

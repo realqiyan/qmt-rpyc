@@ -27,7 +27,9 @@ EXIT_REMOTE = 5
 
 
 def _emit(value, compact=False, stream=None):
-    print(json.dumps(encode(value), ensure_ascii=False, indent=None if compact else 2), file=stream or sys.stdout)
+    stream = stream or sys.stdout
+    print(json.dumps(encode(value), ensure_ascii=getattr(stream, 'encoding', None) not in ('utf-8', 'UTF-8'),
+                     indent=None if compact else 2), file=stream)
 
 
 def _connect(args):
@@ -247,8 +249,14 @@ def _cmd_debug(args):
 
 
 def _cmd_update(args):
-    from qmt_rpyc.cli.update import execute
-    _emit(execute(args), args.compact)
+    from qmt_rpyc.installation import is_manager
+    if is_manager():
+        from qmt_rpyc.cli.deployment import change
+        result = change(args)
+    else:
+        from qmt_rpyc.cli.update import execute
+        result = execute(args)
+    _emit(result, args.compact)
     return 0
 
 
@@ -515,7 +523,12 @@ Run 'qmt-rpyc-client COMMAND --help' for command-specific options.""",
 
 
 def main(argv=None):
+    from qmt_rpyc.cli.deployment import route
+    argv = sys.argv[1:] if argv is None else argv
     try:
+        code = route(argv, server=False)
+        if code is not None:
+            return code
         args = build_parser().parse_args(argv)
         return args.func(args) or 0
     except KeyboardInterrupt:

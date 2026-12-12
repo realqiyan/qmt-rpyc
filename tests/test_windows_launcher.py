@@ -17,7 +17,7 @@ def test_installer_redirects_existing_install_to_update(tmp_path):
                             env={**os.environ, 'LOCALAPPDATA': str(tmp_path)},
                             capture_output=True, timeout=10)
     assert result.returncode == 1
-    assert b'update' in result.stdout
+    assert b'--migrate' in result.stdout
     assert (managed / 'qmt-rpyc-server.exe').read_bytes() == b'existing installation'
 
 
@@ -39,4 +39,20 @@ def test_installer_rejects_invalid_bundle_before_creating_environment(tmp_path, 
                             capture_output=True, timeout=10)
     assert result.returncode == 1
     assert message in result.stdout
-    assert not (tmp_path / 'qmt-rpyc' / 'venv').exists()
+    assert not (tmp_path / 'qmt-rpyc' / 'manager').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires Windows cmd')
+def test_installer_preserves_existing_release_selection(tmp_path):
+    root = tmp_path / 'qmt-rpyc'
+    root.mkdir()
+    selection = root / 'installation.json'
+    selection.write_text('existing')
+    installer = Path(__file__).parents[1] / 'install-server.bat'
+    result = subprocess.run(['cmd.exe', '/d', '/c', str(installer)],
+                            env={**os.environ, 'LOCALAPPDATA': str(tmp_path)},
+                            capture_output=True, timeout=10)
+    assert result.returncode == 1
+    assert b'bin\\qmt-rpyc-server.cmd" update' in result.stdout
+    assert selection.read_text() == 'existing'
+    assert not (root / 'manager').exists()

@@ -1,5 +1,6 @@
 """qmt-rpyc Windows server command-line interface."""
 
+from contextlib import ExitStack
 import getpass
 import json
 import os
@@ -18,6 +19,7 @@ from qmt_rpyc.cli.common import (
     add_version_argument,
     emit_interrupted,
 )
+from qmt_rpyc.installation import Installation, is_manager, manifest_path
 from qmt_rpyc.server.config import (
     DEFAULT_PORT,
     batch_workers,
@@ -38,14 +40,15 @@ def config_path(value=None):
 
 
 def _emit(value, compact=False, stream=None):
+    stream = stream or sys.stdout
     print(
         json.dumps(
             value,
-            ensure_ascii=False,
+            ensure_ascii=getattr(stream, 'encoding', None) not in ('utf-8', 'UTF-8'),
             default=str,
             **({"separators": (",", ":")} if compact else {"indent": 2})
         ),
-        file=stream or sys.stdout,
+        file=stream,
     )
 
 
@@ -292,21 +295,21 @@ def _cmd_start(args):
     if args.foreground:
         from qmt_rpyc.server.managed import run
         return run(str(config_path(args.config).resolve()), args.verbose, foreground=True)
-    with processes.command_lock():
+    with processes.command_lock(action=args.command):
         result = processes.launch(config_path(args.config), args.verbose)
     _emit(result, args.compact)
     return 0
 
 
 def _cmd_stop(args):
-    with processes.command_lock():
+    with processes.command_lock(action=args.command):
         result = processes.stop(args.timeout)
     _emit(result, args.compact)
     return 0
 
 
 def _cmd_restart(args):
-    with processes.command_lock():
+    with processes.command_lock(action=args.command):
         was_running = processes.running()
         state = processes.read_state() if was_running else {}
         path = args.config or state.get('config') or config_path()
@@ -372,8 +375,16 @@ def _cmd_status(args):
 
 
 def _cmd_update(args):
-    from qmt_rpyc.cli.update import execute
-    _emit(execute(args, server=True, config=str(config_path(args.config).resolve())), args.compact)
+    config = str(config_path(args.config).resolve()) if args.config else None
+    if is_manager():
+        from qmt_rpyc.cli.deployment import change
+        result = change(args, config=config, rollback=args.command == 'rollback')
+    elif args.command == 'rollback':
+        raise RuntimeError('Rollback requires a managed installation. Run the launcher in the managed bin directory.')
+    else:
+        from qmt_rpyc.cli.update import execute
+        result = execute(args, server=True, config=config)
+    _emit(result, args.compact)
     return 0
 
 
@@ -383,9 +394,32 @@ def _cmd_uninstall(args):
                 "Uninstall the managed qmt-rpyc environment?",
                 default=False):
             return 1
+    with ExitStack() as locks:
+        if manifest_path().exists():
+            if not is_manager():
+                raise RuntimeError("Use the managed bin launcher to uninstall the service.")
+            locks.enter_context(processes.command_lock(action="uninstall"))
+            installed = Installation.read()
+            for release in (installed.active, installed.previous):
+                if release:
+                    locks.enter_context(processes.command_lock(release.prefix, action="uninstall"))
+                    if processes.running(release.prefix):
+                        raise RuntimeError("Stop the running service before uninstalling.")
+            root = server_dir()
+            directories = [root / "manager", root / "releases"]
+            files = [manifest_path(), root / "bin" / "qmt-rpyc-server.cmd",
+                     root / "bin" / "qmt-rpyc-client.cmd"]
+        else:
+            directories = [server_dir() / "venv"]
+            files = [server_dir() / "qmt-rpyc-server.bat"]
+        _remove_installation(directories, files, args.purge)
+    _emit({"status": "uninstall_scheduled", "purge": args.purge},
+          args.compact)
+    return 0
+
+
+def _remove_installation(directories, files, purge):
     root = server_dir()
-    venv = root / "venv"
-    launcher = root / "qmt-rpyc-server.bat"
     if sys.platform == "win32":
         script = Path(os.environ.get("TEMP", str(root))) / (
             "qmt-rpyc-uninstall-{}.bat".format(os.getpid())
@@ -394,10 +428,10 @@ def _cmd_uninstall(args):
             "@echo off",
             "chcp 65001 >nul",
             "ping 127.0.0.1 -n 3 >nul",
-            'rmdir /s /q "{}"'.format(venv),
-            'del /q "{}" 2>nul'.format(launcher),
         ]
-        if args.purge:
+        lines.extend('del /q "{}" 2>nul'.format(path) for path in files)
+        lines.extend('rmdir /s /q "{}"'.format(path) for path in directories)
+        if purge:
             lines.append('rmdir /s /q "{}"'.format(root))
         lines.append('del /q "%~f0"')
         script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
@@ -406,15 +440,13 @@ def _cmd_uninstall(args):
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
     else:
-        if venv.exists():
-            shutil.rmtree(venv)
-        if launcher.exists():
-            launcher.unlink()
-        if args.purge and root.exists():
+        for path in files:
+            path.unlink(missing_ok=True)
+        for path in directories:
+            if path.exists():
+                shutil.rmtree(path)
+        if purge and root.exists():
             shutil.rmtree(root)
-    _emit({"status": "uninstall_scheduled", "purge": args.purge},
-          args.compact)
-    return 0
 
 
 def _cmd_firewall(args):
@@ -604,13 +636,21 @@ For console debugging: qmt-rpyc-server start --foreground""",
     ))
 
     update = sub.add_parser(
-        "update", help="upgrade this local environment without starting the server",
-        description="Drain and stop the local server, install and verify the target package, then print next steps.",
+        "update", help="upgrade locally and leave the service stopped",
+        description="Managed installs prepare and verify a new environment before draining and switching. "
+                    "Ordinary installs update in place. Both wait for the final result.",
         epilog="Examples:\n  qmt-rpyc-server update\n  qmt-rpyc-server update --pre\n  qmt-rpyc-server update --version 0.10.0",
     )
     from qmt_rpyc.cli.update import add_arguments
     add_arguments(update)
     update.set_defaults(func=_cmd_update)
+
+    rollback = sub.add_parser(
+        "rollback", help="switch to the previous managed release",
+        description="Check the previous installation offline, drain the local service, "
+                    "and switch back without starting it or changing configuration.",
+    )
+    rollback.set_defaults(func=_cmd_update)
 
     uninstall = sub.add_parser(
         "uninstall",
@@ -688,9 +728,14 @@ For console debugging: qmt-rpyc-server start --foreground""",
 
 
 def main(argv=None):
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    from qmt_rpyc.cli.deployment import route
+    argv = sys.argv[1:] if argv is None else argv
+    args = None
     try:
+        code = route(argv, server=True)
+        if code is not None:
+            return code
+        args = build_parser().parse_args(argv)
         return args.func(args) or 0
     except KeyboardInterrupt:
         return emit_interrupted(

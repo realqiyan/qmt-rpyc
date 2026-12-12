@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.10.7] - 2026-12-12
+
+- Add a stable Windows launcher with side-by-side service installs, explicit
+  migration from an existing Python environment and offline rollback. Verify
+  the target before draining the current service and leave it stopped.
+- Report final update results and management lock conflicts in the terminal.
+  Ordinary Windows installs use the current interpreter's module entry point
+  for in-place updates. Preserve explicit configuration paths across switches.
+
 ## [0.10.6] - 2026-12-12
 
 - Return exit code 1 on Windows when the installer rejects an outdated wheel
