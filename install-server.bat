@@ -12,7 +12,7 @@ if /i "%~1"=="--repair-manager" set "REPAIR_MANAGER=1"
 if /i "%~1"=="--migrate" set "MIGRATE=--migrate"
 set "PYTHON_CMD="
 REM Keep the online installer pin aligned with the release version.
-set "QMT_RPYC_VERSION=0.10.7"
+set "QMT_RPYC_VERSION=0.10.8"
 set "QMT_RPYC_INDEX=https://pypi.org/simple"
 if not "%QMT_RPYC_VERSION:rc=%"=="%QMT_RPYC_VERSION%" set "QMT_RPYC_INDEX=https://test.pypi.org/simple"
 set "QMT_RPYC_DOWNLOAD=%TEMP%\qmt-rpyc-bootstrap-%RANDOM%-%RANDOM%"

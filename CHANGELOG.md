@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.10.8] - 2026-12-12
+
+- Install, migrate or update the managed Windows server with one PowerShell command. The installer verifies the PyPI wheel against its SHA-256 digest before installation.
+- Install the standalone client in a dedicated environment on macOS, Linux or Windows. Repeating setup preserves existing profiles and points users to a read-only connection check.
+- Allow 120 seconds for network requests during installation and updates.
+- Link both quickstarts to the latest stable release and explain how to match an older server. Add guides for configuration, upgrades and common queries.
+
 ## [0.10.7] - 2026-12-12
 
 - Add a stable Windows launcher with side-by-side service installs, explicit
