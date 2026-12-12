@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
-## [0.10.5] - 2026-12-12
+## [0.10.6] - 2026-12-12
+
+- Return exit code 1 on Windows when the installer rejects an outdated wheel
+  or multiple wheels. Tag v0.10.5 failed its Windows release checks before
+  publishing any packages. This release includes the following changes.
 
 - Read UTF-8 configuration files consistently on Windows, with or without a byte order mark.
   Preserve case-insensitive Windows settings, use the saved launch environment

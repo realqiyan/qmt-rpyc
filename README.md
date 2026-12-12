@@ -2,7 +2,7 @@
 
 通过固定的 Python 模型和操作连接完整 QMT（BigQMT）。Windows 服务端通过内置策略桥与本地命名管道提供行情、资料与股票交易能力；客户端支持 Linux、macOS 和 Windows。
 
-当前版本 **0.10.5**（建议客户端、服务端与策略保持同一构建）。
+当前版本 **0.10.6**（建议客户端、服务端与策略保持同一构建）。
 [English](README.en.md) · [架构](docs/design/architecture.md) · [接口契约](docs/api/contract.md) · [版本规则](docs/versioning.md) · [持久缓存](docs/design/persistent-cache.md) · [升级设计](docs/design/software-update.md) · [安全](SECURITY.md)
 
 ## 安装与配置
@@ -12,7 +12,7 @@
 ### 客户端
 
 ```bash
-python -m pip install "qmt-rpyc==0.10.5"
+python -m pip install "qmt-rpyc==0.10.6"
 qmt-rpyc-client init --profile office --host <server-ip>
 export QMT_RPYC_AUTH_KEY='<server-auth-key>'
 qmt-rpyc-client check --profile office
@@ -22,13 +22,13 @@ Profile 默认仅保存非敏感连接参数，密钥通过 `QMT_RPYC_AUTH_KEY` 
 
 ### Windows 服务端
 
-**首次安装（推荐）**：完整解压 Windows Release ZIP，运行 `install-server.bat`。安装器优先使用同目录 wheel，否则从 PyPI 安装固定版本 `0.10.5` 到 `%LOCALAPPDATA%\qmt-rpyc\venv`，并初始化配置。
+**首次安装（推荐）**：完整解压 Windows Release ZIP，运行 `install-server.bat`。安装器优先使用同目录 wheel，否则从 PyPI 安装固定版本 `0.10.6` 到 `%LOCALAPPDATA%\qmt-rpyc\venv`，并初始化配置。
 
 也可直接从 PyPI 安装或使用源码环境：
 
 ```bat
 REM PyPI 安装
-py -3 -m pip install "qmt-rpyc[server]==0.10.5"
+py -3 -m pip install "qmt-rpyc[server]==0.10.6"
 
 REM 源码安装（创建 .venv 并使用仓库 .env）
 scripts\setup.bat
@@ -62,7 +62,7 @@ $serverExe = "$env:LOCALAPPDATA\qmt-rpyc\venv\Scripts\qmt-rpyc-server.exe"
 ```bash
 qmt-rpyc-client update                    # PyPI 最新稳定版
 qmt-rpyc-server update --pre              # TestPyPI 预发布版
-qmt-rpyc-server update --version 0.10.5   # 指定版本（支持降级）
+qmt-rpyc-server update --version 0.10.6   # 指定版本（支持降级）
 ```
 
 - 仅升级当前本机 Python 环境，editable 源码安装需通过 Git 更新。

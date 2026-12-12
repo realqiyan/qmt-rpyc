@@ -6,7 +6,7 @@ set "QMT_RPYC_ROOT=%LOCALAPPDATA%\qmt-rpyc"
 set "QMT_RPYC_VENV=%QMT_RPYC_ROOT%\venv"
 set "PYTHON_CMD="
 REM Keep the online installer pin aligned with the release version.
-set "QMT_RPYC_VERSION=0.10.5"
+set "QMT_RPYC_VERSION=0.10.6"
 set "QMT_RPYC_INDEX=https://pypi.org/simple"
 if not "%QMT_RPYC_VERSION:rc=%"=="%QMT_RPYC_VERSION%" set "QMT_RPYC_INDEX=https://test.pypi.org/simple"
 set "QMT_RPYC_DOWNLOAD=%TEMP%\qmt-rpyc-bootstrap-%RANDOM%-%RANDOM%"
@@ -20,18 +20,21 @@ if exist "%QMT_RPYC_VENV%\Scripts\qmt-rpyc-server.exe" (
 
 REM Prefer the bundled acceptance/release wheel; otherwise download the pinned release.
 set "BUNDLED_WHEEL="
+set "MULTIPLE_WHEELS="
 for %%F in ("%~dp0qmt_rpyc-*-py3-none-any.whl") do (
     if exist "%%~fF" (
-        if defined BUNDLED_WHEEL (
-            echo [ERROR] Multiple qmt-rpyc wheels found. Extract a clean bundle.
-            exit /b 1
-        )
-        if /I not "%%~nxF"=="qmt_rpyc-%QMT_RPYC_VERSION%-py3-none-any.whl" (
-            echo [ERROR] Bundled wheel does not match qmt-rpyc %QMT_RPYC_VERSION%. Extract a clean bundle.
-            exit /b 1
-        )
+        if defined BUNDLED_WHEEL set "MULTIPLE_WHEELS=1"
         set "BUNDLED_WHEEL=%%~fF"
     )
+)
+REM Exit outside FOR so cmd.exe propagates the error to the caller.
+if defined MULTIPLE_WHEELS (
+    echo [ERROR] Multiple qmt-rpyc wheels found. Extract a clean bundle.
+    exit /b 1
+)
+if defined BUNDLED_WHEEL if not exist "%~dp0qmt_rpyc-%QMT_RPYC_VERSION%-py3-none-any.whl" (
+    echo [ERROR] Bundled wheel does not match qmt-rpyc %QMT_RPYC_VERSION%. Extract a clean bundle.
+    exit /b 1
 )
 if defined BUNDLED_WHEEL (
     set "INSTALL_SOURCE=%BUNDLED_WHEEL%"
