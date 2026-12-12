@@ -60,6 +60,16 @@ qmt_rpyc_prepare_client() (
             printf '\n# qmt-rpyc-client\n%s\n' "$entry" >> "$profile" || return 1
         fi
     done
+
+    # init writes the selected profile. Existing users only need a read-only check.
+    "$python" -I -c '
+import os
+from qmt_rpyc.config import client_config_path
+if client_config_path().is_file() or os.environ.get("QMT_RPYC_HOST"):
+    print("Existing settings preserved. Run qmt-rpyc-client check or qmt-rpyc-client check --profile NAME.")
+else:
+    print("Ready. For a first connection, run qmt-rpyc-client init.")
+'
 )
 
 if qmt_rpyc_prepare_client; then
@@ -68,7 +78,6 @@ if qmt_rpyc_prepare_client; then
         *":$HOME/.local/share/qmt-rpyc-client/bin:"*) ;;
         *) export PATH="$HOME/.local/share/qmt-rpyc-client/bin:$PATH" ;;
     esac
-    echo 'Ready. For a first connection, run qmt-rpyc-client init.'
 else
     unset -f qmt_rpyc_prepare_client
     false  # Pass on failure without explicitly exiting the calling shell.

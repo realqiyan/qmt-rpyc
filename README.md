@@ -20,13 +20,13 @@ eval "$(curl -fsSL https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/i
 Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install-client.ps1 | Invoke-Expression
 ```
 
-**服务端 · Windows**（64 位 Python，用运行 QMT 的用户打开 PowerShell）
+**服务端 · Windows**（64 位 Python，用运行 QMT 的用户打开 PowerShell，旧版自动迁移）
 
 ```powershell
 Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install.ps1 | Invoke-Expression
 ```
 
-客户端命令行使用独立环境。只在 Python 项目里调用接口，可直接[安装 Python 包](#python-项目)。服务端脚本会自动迁移旧安装。[查看安装脚本和升级机制](docs/design/software-update.md)
+客户端命令行使用独立环境，沿用原有 `client.toml`。**已有配置请跳过 `init`**，直接执行 `qmt-rpyc-client check`，指定配置可加 `--profile NAME`。只在 Python 项目里调用接口，可直接[安装 Python 包](#python-项目)。[安装脚本和升级机制](docs/design/software-update.md)
 
 ## 首次连接
 

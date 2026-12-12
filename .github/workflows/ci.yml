@@ -168,7 +168,10 @@ jobs:
           $clientBin = Join-Path $env:LOCALAPPDATA 'qmt-rpyc-client\bin'
           $env:Path = "$root\bin;$env:Path"
           $env:QMT_RPYC_CLIENT_CONFIG = Join-Path $env:RUNNER_TEMP 'client.toml'
-          Set-Content -LiteralPath $env:QMT_RPYC_CLIENT_CONFIG -Value '# preserved' -Encoding Ascii
+          $profiles = @('[profiles.default]', 'host = "127.0.0.1"', 'secret_store = "config"',
+              ('auth_key = "' + [guid]::NewGuid().ToString('N') + '"'), '[profiles.office]', 'host = "localhost"')
+          Set-Content -LiteralPath $env:QMT_RPYC_CLIENT_CONFIG -Value $profiles -Encoding Ascii
+          $configBefore = (Get-FileHash $env:QMT_RPYC_CLIENT_CONFIG).Hash
           $serverBefore = (Get-FileHash "$root\installation.json").Hash
           $pythonBefore = (Get-Command python).Source
           $clientScript = Get-Content -LiteralPath .\install-client.ps1 -Raw
@@ -179,10 +182,12 @@ jobs:
           if ((Get-Command python).Source -ne $pythonBefore) { throw 'overrode Python' }
           qmt-rpyc-client api describe market.get_ticks --json | Out-Null
           if ($LASTEXITCODE) { throw 'client API unavailable' }
+          $savedProfile = qmt-rpyc-client profile --compact show default | ConvertFrom-Json
+          if ($savedProfile.auth_key -ne '***' -or $savedProfile.host -ne '127.0.0.1') { throw 'client profile not reused' }
           $before = $env:Path
           $clientScript | Invoke-Expression
           if ($before -cne $env:Path) { throw 'repeated client setup changed PATH' }
-          if ((Get-Content $env:QMT_RPYC_CLIENT_CONFIG) -ne '# preserved') { throw 'client settings changed' }
+          if ((Get-FileHash $env:QMT_RPYC_CLIENT_CONFIG).Hash -ne $configBefore) { throw 'client settings changed' }
           if ((Get-FileHash "$root\installation.json").Hash -ne $serverBefore) { throw 'changed server selection' }
 
       - name: Exercise the stable launcher, rollback and repeat setup in PowerShell 7

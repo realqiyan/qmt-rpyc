@@ -82,5 +82,12 @@
         $key.Dispose()
     }
     $env:Path = Get-QmtClientPath $env:Path
-    Write-Host 'Ready. For a first connection, run qmt-rpyc-client init.'
+    # init writes the selected profile. Existing users only need a read-only check.
+    $profileExists = & $python -I -c 'from qmt_rpyc.config import client_config_path; print(client_config_path().is_file())'
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to locate client configuration.' }
+    if ($profileExists -eq 'True' -or $env:QMT_RPYC_HOST) {
+        Write-Host 'Existing settings preserved. Run qmt-rpyc-client check or qmt-rpyc-client check --profile NAME.'
+    } else {
+        Write-Host 'Ready. For a first connection, run qmt-rpyc-client init.'
+    }
 }

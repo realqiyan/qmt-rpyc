@@ -20,13 +20,13 @@ eval "$(curl -fsSL https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/i
 Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install-client.ps1 | Invoke-Expression
 ```
 
-**Server on Windows** (64-bit Python, PowerShell under the account that runs QMT)
+**Server on Windows** (64-bit Python, PowerShell under the account that runs QMT, automatic migration)
 
 ```powershell
 Invoke-RestMethod https://raw.githubusercontent.com/realqiyan/qmt-rpyc/master/install.ps1 | Invoke-Expression
 ```
 
-The client CLI runs in its own environment. For library use only, go straight to [Python projects](#python-projects). The server script migrates previous installations. [Review the installers and update process](docs/design/software-update.md).
+The CLI uses its own environment and keeps your existing `client.toml`. **Already configured?** Skip `init` and run `qmt-rpyc-client check`. For a named profile, add `--profile NAME`. For library use only, see [Python projects](#python-projects). [Installer details](docs/design/software-update.md).
 
 ## First connection
 
