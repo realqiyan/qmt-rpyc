@@ -10,6 +10,7 @@
     $server = Join-Path $bin 'qmt-rpyc-server.cmd'
     $manager = Join-Path $root 'manager\Scripts\python.exe'
     $manifest = Join-Path $root 'installation.json'
+    $downloadTimeoutSeconds = 120
 
     function Invoke-QmtSetupCommand([string] $program, [string[]] $arguments) {
         & $program @arguments
@@ -83,12 +84,12 @@
         $env:Path = Get-QmtLauncherPath $env:Path
     }
 
-    function Get-QmtDownload([string] $uri, [string] $destination, [int] $seconds) {
+    function Get-QmtDownload([string] $uri, [string] $destination) {
         $ProgressPreference = 'SilentlyContinue'
-        Write-Host "Downloading $(Split-Path -Leaf $destination) from $([uri]::new($uri).Host) (timeout: $seconds s) ..."
-        $options = @{ UseBasicParsing = $true; Uri = $uri; OutFile = $destination; TimeoutSec = $seconds }
+        Write-Host "Downloading $(Split-Path -Leaf $destination) from $([uri]::new($uri).Host) (timeout: $downloadTimeoutSeconds s) ..."
+        $options = @{ UseBasicParsing = $true; Uri = $uri; OutFile = $destination; TimeoutSec = $downloadTimeoutSeconds }
         if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey('OperationTimeoutSeconds')) {
-            $options.OperationTimeoutSeconds = $seconds
+            $options.OperationTimeoutSeconds = $downloadTimeoutSeconds
         }
         try {
             Invoke-WebRequest @options
@@ -99,7 +100,7 @@
 
     function Get-QmtServerWheel([string] $directory) {
         $metadata = Join-Path $directory 'qmt-rpyc.json'
-        Get-QmtDownload 'https://pypi.org/pypi/qmt-rpyc/json' $metadata 20
+        Get-QmtDownload 'https://pypi.org/pypi/qmt-rpyc/json' $metadata
         $release = Get-Content -LiteralPath $metadata -Raw -Encoding UTF8 | ConvertFrom-Json
         $version = $release.info.version
         if ($release.info.name -ne 'qmt-rpyc' -or $version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
@@ -113,7 +114,7 @@
             throw 'Expected one official qmt-rpyc wheel with a SHA256 digest from PyPI.'
         }
         $wheel = Join-Path $directory $filename
-        Get-QmtDownload $wheels[0].url $wheel 45
+        Get-QmtDownload $wheels[0].url $wheel
         if ((Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash -ne $wheels[0].digests.sha256) {
             throw 'PyPI wheel checksum mismatch. Installation cancelled.'
         }
@@ -148,7 +149,7 @@
             $env:PIP_CONFIG_FILE = 'nul'
             $pip = @('-I', '-m', 'pip', '--isolated', '--require-virtualenv', '--disable-pip-version-check', '--no-input')
             Write-Host "Installing qmt-rpyc $($package.Version) and manager dependencies from PyPI ..."
-            Invoke-QmtSetupCommand $manager ($pip + @('--timeout', '15', '--retries', '1', 'install',
+            Invoke-QmtSetupCommand $manager ($pip + @('--timeout', "$downloadTimeoutSeconds", '--retries', '1', 'install',
                 '--force-reinstall', '--only-binary=:all:', '--index-url', 'https://pypi.org/simple',
                 ($package.Path + '[server]')))
             Invoke-QmtSetupCommand $manager ($pip + @('check'))

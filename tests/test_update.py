@@ -134,16 +134,22 @@ def test_editable_rejected_before_any_download(monkeypatch, tmp_path):
         update.perform(args())
 
 
-def test_pip_ignores_user_package_sources(monkeypatch, local_runtime):
+@pytest.mark.parametrize('operation', ['download', 'install'])
+def test_pip_isolates_package_sources_and_sets_network_timeout(monkeypatch, local_runtime, operation):
     monkeypatch.setenv('PIP_EXTRA_INDEX_URL', 'https://invalid.test/simple')
+    monkeypatch.setenv('PIP_TIMEOUT', '5')
     captured = []
     def run(command, **kwargs):
         captured.append((command, kwargs))
         return subprocess.CompletedProcess(command, 0, '', '')
     monkeypatch.setattr(update.subprocess, 'run', run)
-    update._pip(['download', '--index-url', update.PYPI, 'qmt-rpyc'])
-    assert captured[0][1]['env']['PIP_CONFIG_FILE'] == os.devnull
-    assert 'PIP_EXTRA_INDEX_URL' not in captured[0][1]['env']
+    update._pip([operation, '--index-url', update.PYPI, 'qmt-rpyc'])
+    command, options = captured[0]
+    assert command[command.index('--timeout') + 1] == '120'
+    assert options['timeout'] == 600  # overall process limit, including retries
+    assert options['env']['PIP_CONFIG_FILE'] == os.devnull
+    assert 'PIP_EXTRA_INDEX_URL' not in options['env']
+    assert 'PIP_TIMEOUT' not in options['env']
 
 
 def test_fresh_process_verification_calls_both_clis(monkeypatch, local_runtime):

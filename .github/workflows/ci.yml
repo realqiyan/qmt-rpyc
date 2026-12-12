@@ -136,7 +136,7 @@ jobs:
           $scriptText = Get-Content -LiteralPath .\install.ps1 -Raw
           function Invoke-WebRequest {
               param([switch]$UseBasicParsing, $Uri, $OutFile, [int]$TimeoutSec)
-              if ($TimeoutSec -le 0 -or $TimeoutSec -gt 60) { throw 'missing download timeout' }
+              if ($TimeoutSec -ne 120) { throw "expected 120 s download timeout, got $TimeoutSec" }
               switch ($Uri) {
                   'https://pypi.org/pypi/qmt-rpyc/json' {
                       if ($simulateTimeout) { throw 'simulated timeout' }

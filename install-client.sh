@@ -24,8 +24,8 @@ qmt_rpyc_prepare_client() (
     if "$python" -I -m qmt_rpyc.cli.client --version >/dev/null 2>&1; then
         "$python" -I -m qmt_rpyc.cli.client update || return 1
     else
-        echo 'Installing the qmt-rpyc client from PyPI ...'
-        "$python" -I -m pip --isolated --require-virtualenv --disable-pip-version-check --no-input \
+        echo 'Installing the qmt-rpyc client from PyPI (network timeout: 120 s) ...'
+        "$python" -I -m pip --isolated --require-virtualenv --disable-pip-version-check --no-input --timeout 120 \
             install --quiet --no-warn-script-location --only-binary=:all: \
             --index-url https://pypi.org/simple qmt-rpyc || return 1
     fi

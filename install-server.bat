@@ -101,7 +101,7 @@ if not defined BUNDLED_WHEEL (
     mkdir "%QMT_RPYC_DOWNLOAD%"
     if errorlevel 1 exit /b 1
     set "DOWNLOADED=1"
-    "%MANAGER_PYTHON%" -I -m pip download --no-deps --only-binary=:all: --index-url "%QMT_RPYC_INDEX%" --dest "%QMT_RPYC_DOWNLOAD%" "qmt-rpyc==%QMT_RPYC_VERSION%"
+    "%MANAGER_PYTHON%" -I -m pip --timeout 120 download --no-deps --only-binary=:all: --index-url "%QMT_RPYC_INDEX%" --dest "%QMT_RPYC_DOWNLOAD%" "qmt-rpyc==%QMT_RPYC_VERSION%"
     if errorlevel 1 exit /b 1
     set "BUNDLED_WHEEL=%QMT_RPYC_DOWNLOAD%\qmt_rpyc-%QMT_RPYC_VERSION%-py3-none-any.whl"
 )
@@ -111,7 +111,7 @@ if errorlevel 1 (
     echo [ERROR] This wheel has no managed installer. Extract the complete updated Windows ZIP.
     exit /b 1
 )
-"%MANAGER_PYTHON%" -I -m pip install --force-reinstall --only-binary=:all: --index-url https://pypi.org/simple "%BUNDLED_WHEEL%[server]"
+"%MANAGER_PYTHON%" -I -m pip --timeout 120 install --force-reinstall --only-binary=:all: --index-url https://pypi.org/simple "%BUNDLED_WHEEL%[server]"
 if errorlevel 1 exit /b 1
 "%MANAGER_PYTHON%" -I -m pip check
 if errorlevel 1 exit /b 1

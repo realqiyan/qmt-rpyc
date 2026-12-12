@@ -19,6 +19,8 @@ from qmt_rpyc.installation import server_dir
 
 PYPI = 'https://pypi.org/simple'
 TESTPYPI = 'https://test.pypi.org/simple'
+NETWORK_TIMEOUT_SECONDS = 120
+PIP_PROCESS_TIMEOUT_SECONDS = 600
 
 
 def add_arguments(parser):
@@ -37,8 +39,9 @@ def _pip(arguments, *, python=None):
     env.update(PIP_CONFIG_FILE=os.devnull, PYTHONIOENCODING='utf-8')
     env.pop('PYTHONPATH', None)
     result = subprocess.run(
-        [str(python or sys.executable), '-m', 'pip', '--disable-pip-version-check', '--no-input', *arguments],
-        env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=600,
+        [str(python or sys.executable), '-m', 'pip', '--disable-pip-version-check', '--no-input',
+         '--timeout', str(NETWORK_TIMEOUT_SECONDS), *arguments],
+        env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=PIP_PROCESS_TIMEOUT_SECONDS,
         cwd=processes.runtime_dir(),
     )
     if result.returncode:
@@ -73,7 +76,8 @@ def download(args, directory):
     pre = target.is_prerelease if target else args.pre
     source = TESTPYPI if pre else PYPI
     requirement = 'qmt-rpyc' + ('==' + str(target) if target else '')
-    progress(args, 'Downloading {} from {} ...'.format(requirement, source))
+    progress(args, 'Downloading {} from {} (network timeout: {} s) ...'.format(
+        requirement, source, NETWORK_TIMEOUT_SECONDS))
     options = ['download', '--no-deps', '--only-binary=:all:', '--index-url', source,
                '--dest', str(directory), requirement]
     if pre:
@@ -161,10 +165,12 @@ def perform(args, server=False, config=None):
                     return dict(status='unchanged', version=str(current), server_stopped=False)
                 recovery_dir = processes.runtime_dir() / 'recovery'
                 recovery = [
-                    shell_command([sys.executable, '-m', 'pip', 'download', '--no-deps',
+                    shell_command([sys.executable, '-m', 'pip', '--timeout', NETWORK_TIMEOUT_SECONDS,
+                                   'download', '--no-deps',
                                    '--only-binary=:all:', '--index-url', source,
                                    '--dest', recovery_dir, 'qmt-rpyc==' + str(target)]),
-                    shell_command([sys.executable, '-m', 'pip', 'install', '--index-url', PYPI,
+                    shell_command([sys.executable, '-m', 'pip', '--timeout', NETWORK_TIMEOUT_SECONDS,
+                                   'install', '--index-url', PYPI,
                                    str(recovery_dir / wheel.name) + ('[server]' if server else '')]),
                 ]
                 artifact = str(wheel) + ('[server]' if server else '')

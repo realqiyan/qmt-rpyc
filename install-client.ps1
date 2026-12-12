@@ -47,9 +47,9 @@
         if (Test-Path -LiteralPath (Join-Path $venv 'Scripts\qmt-rpyc-client.exe') -PathType Leaf) {
             Invoke-QmtClientPython @('qmt_rpyc.cli.client', 'update')
         } else {
-            Write-Host 'Installing the qmt-rpyc client from PyPI ...'
+            Write-Host 'Installing the qmt-rpyc client from PyPI (network timeout: 120 s) ...'
             Invoke-QmtClientPython @('pip', '--isolated', '--require-virtualenv', '--disable-pip-version-check',
-                '--no-input', 'install', '--quiet', '--no-warn-script-location', '--only-binary=:all:',
+                '--no-input', '--timeout', '120', 'install', '--quiet', '--no-warn-script-location', '--only-binary=:all:',
                 '--index-url', 'https://pypi.org/simple', 'qmt-rpyc')
         }
         Invoke-QmtClientPython @('pip', '--isolated', '--disable-pip-version-check', 'check')
