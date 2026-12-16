@@ -91,11 +91,14 @@ class ConnectionManager:
         self.transport.request('ping', {}, timeout=self.timeout)
         with self.lock:
             was_connected = self.state == 'connected'
+            previous_failures = self.failures
             self.failures = 0
             self.state, self.error = 'connected', ''
             self.heartbeat = datetime.now(timezone.utc).isoformat()
         if not was_connected:
             logger.info('QMT bridge connected; ready to accept requests')
+        elif previous_failures > 0:
+            logger.info('QMT bridge heartbeat recovered after %d failed attempt(s)', previous_failures)
         return True
 
     def _run(self):

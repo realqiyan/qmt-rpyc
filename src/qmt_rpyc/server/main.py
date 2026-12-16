@@ -1,5 +1,6 @@
 """Compose providers and run the authenticated RPC server."""
 import logging
+import os
 import socket
 import sys
 from contextlib import ExitStack
@@ -93,7 +94,7 @@ def _print_startup_info(cfg, cm):
 
 def start_server(cfg, tls=None, runtime=None):
     validate_config(cfg)
-    logger.info("Starting qmt-rpyc server %s", __version__)
+    logger.info("Starting qmt-rpyc server %s (pid=%d)", __version__, os.getpid())
     cfg = dict(cfg)
     if not valid_auth_key(cfg.get("auth_key")):
         cfg["auth_key"] = None
@@ -183,12 +184,23 @@ def start_server(cfg, tls=None, runtime=None):
             runtime.attach(server, dm, cm)
         cm.start()
         _print_startup_info(cfg, cm)
-        logger.info("Starting RPyC server on %s:%d", host, port)
+        logger.info(
+            "Starting RPyC server on %s:%d (adapter=%s, auth=%s, tls=%s, debug=%s)",
+            host,
+            port,
+            cfg.get("adapter", DEFAULT_ADAPTER),
+            "on" if auth_key else "off",
+            "on" if tls else "off",
+            "on" if cfg.get("debug", False) else "off",
+        )
         server.start()
     except KeyboardInterrupt:
         interrupted = True
         print("Server shutting down...")
         logger.info("Shutting down...")
+    except Exception:
+        logger.exception("Server terminated with unhandled error")
+        raise
     finally:
         resources.close()
         print("Server stopped.")

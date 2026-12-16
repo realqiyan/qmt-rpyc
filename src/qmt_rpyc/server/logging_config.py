@@ -3,11 +3,18 @@ import logging
 import os
 import threading
 from contextlib import ExitStack, contextmanager
+from datetime import datetime
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 
+from qmt_rpyc.version import __version__
+
 
 _PROCESS_LOGGING = threading.Lock()
+
+
+def _log_timestamp():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 class _ConsoleFilter(logging.Filter):
@@ -26,16 +33,39 @@ class _ConsoleFilter(logging.Filter):
 def _enable_crash_log(directory, resources):
     if faulthandler.is_enabled():
         # Python cannot restore a previous handler's file descriptor.
-        return
+        return None
+    stream = None
     try:
         stream = resources.enter_context((directory / "crash.log").open("a", encoding="utf-8"))
-        stream.write("\n==== rpyc server start pid={} ====\n".format(os.getpid()))
+        stream.write(
+            "\n==== rpyc server start {} pid={} version={} ====\n".format(
+                _log_timestamp(), os.getpid(), __version__
+            )
+        )
         stream.flush()
         faulthandler.enable(file=stream, all_threads=True)
     except (OSError, ValueError, RuntimeError):
+        stream = None
         logging.getLogger(__name__).warning("Cannot use crash.log, falling back to stderr", exc_info=True)
         faulthandler.enable()
     resources.callback(faulthandler.disable)
+    return stream
+
+
+def _write_crash_exit(stream, error):
+    if stream is None:
+        return
+    try:
+        if error is None:
+            line = "==== rpyc server stop {} pid={} ====\n".format(_log_timestamp(), os.getpid())
+        else:
+            line = "==== rpyc server exit {} pid={} error={}: {} ====\n".format(
+                _log_timestamp(), os.getpid(), type(error).__name__, error
+            )
+        stream.write(line)
+        stream.flush()
+    except (OSError, ValueError):
+        pass
 
 
 @contextmanager
@@ -70,5 +100,12 @@ def server_logging(log_dir="logs", verbose=False, console=True):
             if not verbose:
                 handler.addFilter(_ConsoleFilter())
             attach(handler)
-        _enable_crash_log(directory, resources)
-        yield
+        crash_stream = _enable_crash_log(directory, resources)
+        error = None
+        try:
+            yield
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            _write_crash_exit(crash_stream, error)

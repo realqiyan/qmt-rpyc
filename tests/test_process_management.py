@@ -452,3 +452,39 @@ def test_read_state_retries_transient_permission_error(local_runtime, monkeypatc
 
     assert processes.read_state() == {'pid': 321, 'port': 7654}
     assert len(attempts) == 3
+
+
+def test_launch_writes_timestamped_markers_to_server_log_on_early_exit(local_runtime, tmp_path, monkeypatch):
+    import re
+    import subprocess
+
+    class ImmediateExitProcess:
+        returncode = 1
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, 'Popen', lambda *args, **kwargs: ImmediateExitProcess())
+    config_file = tmp_path / '.env'
+    config_file.write_text('', encoding='utf-8')
+
+    with pytest.raises(RuntimeError, match='Server exited during startup'):
+        processes.launch(config_file, timeout=1)
+
+    log_text = (processes.runtime_dir() / 'server.log').read_text(encoding='utf-8')
+    iso_re = r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}'
+    assert re.search(rf'==== launch {iso_re} launch_id=[0-9a-f]+ config=.* ====', log_text)
+    assert re.search(rf'==== launch failed {iso_re} launch_id=[0-9a-f]+ exit_code=1 ====', log_text)
+
+
+def test_managed_run_prints_timestamped_error_marker_on_failure(local_runtime, capsys, monkeypatch):
+    import re
+    from qmt_rpyc.server import managed
+
+    monkeypatch.setattr(processes, 'ControlServer', lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError('denied')))
+    with pytest.raises(PermissionError, match='denied'):
+        managed.run('dummy.env', foreground=False)
+
+    err = capsys.readouterr().err
+    iso_re = r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}'
+    assert re.search(rf'==== managed server error {iso_re} pid={os.getpid()} PermissionError: denied ====', err)

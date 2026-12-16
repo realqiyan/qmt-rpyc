@@ -1,5 +1,6 @@
 """Per-environment local process control, independent of business RPC and SDKs."""
 from contextlib import contextmanager, ExitStack
+from datetime import datetime
 import errno
 import hashlib
 import json
@@ -118,10 +119,28 @@ STATE_IO_RETRY_ATTEMPTS = 40
 STATE_IO_RETRY_DELAY = 0.05
 
 
+def _log_timestamp():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _append_launch_marker(log, message):
+    try:
+        with log.open('ab') as output:
+            output.write((message + '\n').encode('utf-8'))
+            output.flush()
+    except OSError:
+        pass
+
+
 def _retry_on_permission_error(operation):
     for attempt in range(STATE_IO_RETRY_ATTEMPTS):
         try:
-            return operation()
+            result = operation()
+            if attempt > 0:
+                logging.getLogger(__name__).warning(
+                    'Recovered from transient PermissionError after %d attempt(s)', attempt
+                )
+            return result
         except PermissionError:
             if attempt + 1 >= STATE_IO_RETRY_ATTEMPTS:
                 raise
@@ -203,47 +222,63 @@ def stop(timeout=60, *, prefix=None):
     return {'status': 'stopped', 'rpc_ready': False}
 
 
+def _rotate_launch_log(log):
+    try:
+        if log.exists() and log.stat().st_size > 5 * 1024 * 1024:
+            os.replace(str(log), str(log.with_name('server.log.1')))
+    except OSError:
+        pass
+
+
 def launch(config, verbose=False, timeout=30, environment=None):
     if running():
         raise RuntimeError('This Python environment already has a running server')
     config = str(Path(config).expanduser().resolve())
-    command = [sys.executable]
-    if sys.flags.isolated:
-        command.append('-I')
+    command = [sys.executable] + (['-I'] if sys.flags.isolated else [])
     command.extend(['-m', 'qmt_rpyc.server.managed', '--config', config])
     if verbose:
         command.append('--verbose')
-    options = {}
     if os.name == 'nt':
         # A detached venv launcher can give its interpreter a new visible
         # console. A windowless console is inherited through that redirector.
-        options['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
     else:
-        options['start_new_session'] = True
+        options = {'start_new_session': True}
     log = runtime_dir() / 'server.log'
-    # Rotate server.log if it grows large so background stdout/stderr stays bounded.
-    try:
-        if log.exists() and log.stat().st_size > 5 * 1024 * 1024:
-            backup = runtime_dir() / 'server.log.1'
-            os.replace(str(log), str(backup))
-    except OSError:
-        pass
+    _rotate_launch_log(log)
     # Windows venv python.exe may be a redirector whose PID differs from the
     # interpreter's. Correlate readiness with this launch, not the launcher PID.
     launch_id = secrets.token_hex(16)
     child_environment = dict(os.environ if environment is None else environment)
     child_environment['QMT_RPYC_LAUNCH_ID'] = launch_id
     with log.open('ab') as output:
+        header = '\n==== launch {} launch_id={} config={} ====\n'.format(
+            _log_timestamp(), launch_id, config
+        )
+        output.write(header.encode('utf-8'))
+        output.flush()
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
                                  stderr=output, env=child_environment, **options)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if child.poll() is not None:
+            _append_launch_marker(
+                log,
+                '==== launch failed {} launch_id={} exit_code={} ===='.format(
+                    _log_timestamp(), launch_id, child.returncode
+                ),
+            )
             raise RuntimeError('Server exited during startup; inspect {}'.format(log))
         result = status()
         if result.get('rpc_ready') and result.get('launch_id') == launch_id:
             return result
         time.sleep(.1)
+    _append_launch_marker(
+        log,
+        '==== launch timeout {} launch_id={} timeout={}s ===='.format(
+            _log_timestamp(), launch_id, timeout
+        ),
+    )
     raise RuntimeError('Server startup not ready within {} seconds; process may still '
                        'be running. Use status/stop; inspect {}'.format(timeout, log))
 

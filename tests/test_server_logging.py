@@ -78,3 +78,76 @@ def test_overlapping_launch_cannot_mix_process_logs(tmp_path):
     with entry.server_logging(tmp_path / "second", console=False):
         root.info("second server only")
     assert "first server only" not in (tmp_path / "second" / "rpyc_server.log").read_text(encoding="utf-8")
+
+
+def test_crash_log_records_timestamps_version_and_exit_markers(tmp_path, monkeypatch):
+    import os
+    import re
+    from qmt_rpyc.version import __version__
+
+    monkeypatch.setattr(faulthandler, "is_enabled", lambda: False)
+    monkeypatch.setattr(faulthandler, "enable", Mock())
+    monkeypatch.setattr(faulthandler, "disable", Mock())
+
+    with entry.server_logging(tmp_path, console=False):
+        pass
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with entry.server_logging(tmp_path, console=False):
+            raise RuntimeError("boom")
+
+    crash = (tmp_path / "crash.log").read_text(encoding="utf-8")
+    pid = os.getpid()
+    iso_re = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}"
+    assert re.search(
+        rf"==== rpyc server start {iso_re} pid={pid} version={re.escape(__version__)} ====",
+        crash,
+    )
+    assert re.search(rf"==== rpyc server stop {iso_re} pid={pid} ====", crash)
+    assert re.search(
+        rf"==== rpyc server exit {iso_re} pid={pid} error=RuntimeError: boom ====",
+        crash,
+    )
+
+
+def test_start_server_logs_pid_and_unhandled_exception(tmp_path, monkeypatch):
+    import os
+    import qmt_rpyc.adapters.bigqmt.factory as adapters
+
+    monkeypatch.setattr(faulthandler, "is_enabled", lambda: False)
+    monkeypatch.setattr(faulthandler, "enable", Mock())
+    monkeypatch.setattr(faulthandler, "disable", Mock())
+    monkeypatch.setattr(adapters, "create_providers", Mock(side_effect=RuntimeError("adapter init exploded")))
+
+    cfg = _config(log_dir=str(tmp_path), cache_path=tmp_path / "cache.db")
+    with pytest.raises(RuntimeError, match="adapter init exploded"):
+        with entry.server_logging(tmp_path, console=False):
+            entry.start_server(cfg)
+
+    server_log = (tmp_path / "rpyc_server.log").read_text(encoding="utf-8")
+    assert f"(pid={os.getpid()})" in server_log
+    assert "Server terminated with unhandled error" in server_log
+    assert "adapter init exploded" in server_log
+    assert cfg["auth_key"] not in server_log
+
+
+def test_heartbeat_logs_recovery_after_transient_failure(caplog):
+    from qmt_rpyc.adapters.bigqmt.connection import ConnectionManager
+
+    class FakeTransport:
+        timeout = 5
+        instance = object()
+
+        def request(self, op, payload, timeout=None):
+            return {"ok": True}
+
+    cm = ConnectionManager(transport=FakeTransport(), heartbeat_max_failures=3)
+    with caplog.at_level(logging.INFO, logger="qmt_rpyc.adapters.bigqmt.connection"):
+        cm.probe()
+        with cm.lock:
+            cm.failures = 1
+        cm.probe()
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert "QMT bridge connected; ready to accept requests" in messages
+    assert "QMT bridge heartbeat recovered after 1 failed attempt(s)" in messages
