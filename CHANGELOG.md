@@ -1,7 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [0.10.9] - 2026-12-16
 
+- Retry transient `PermissionError` when replacing or reading the local `process.json` state file, and clean up temporary state files on persistent errors. This fixes Windows server startup failures when `qmt-rpyc-server start` polls `status()` while the background process writes `process.json`.
+- Add ISO-8601 timestamps, version, and stop/error markers to `crash.log` and background `server.log`; log server PID, unhandled fatal exceptions, graceful stop requests, transient state-file retry recovery, and BigQMT heartbeat recovery after transient failures.
 - Use pip for Windows server downloads during setup and migration. Show elapsed time every 10 seconds and stop the download after 120 seconds, including retries.
 
 ## [0.10.8] - 2026-12-12
