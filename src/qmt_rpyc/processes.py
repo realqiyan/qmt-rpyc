@@ -114,20 +114,42 @@ def running(prefix=None):
         return True
 
 
+STATE_IO_RETRY_ATTEMPTS = 40
+STATE_IO_RETRY_DELAY = 0.05
+
+
+def _retry_on_permission_error(operation):
+    for attempt in range(STATE_IO_RETRY_ATTEMPTS):
+        try:
+            return operation()
+        except PermissionError:
+            if attempt + 1 >= STATE_IO_RETRY_ATTEMPTS:
+                raise
+            time.sleep(STATE_IO_RETRY_DELAY)
+
+
 def read_state(prefix=None):
+    path = runtime_dir(prefix) / 'process.json'
     try:
-        return json.loads((runtime_dir(prefix) / 'process.json').read_text(encoding='utf-8'))
+        return json.loads(_retry_on_permission_error(lambda: path.read_text(encoding='utf-8')))
     except FileNotFoundError:
         return {}
 
 
 def write_state(value):
     path = runtime_dir() / 'process.json'
-    temporary = path.with_suffix('.tmp')
+    temporary = path.with_name('process.{}.{}.tmp'.format(os.getpid(), secrets.token_hex(4)))
     fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w', encoding='utf-8') as output:
-        json.dump(value, output)
-    os.replace(str(temporary), str(path))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+            json.dump(value, output)
+        _retry_on_permission_error(lambda: os.replace(str(temporary), str(path)))
+    except BaseException:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _receive(connection):

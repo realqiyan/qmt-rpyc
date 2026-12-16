@@ -393,3 +393,62 @@ def test_stop_is_final_even_when_a_close_worker_cannot_start(monkeypatch):
     with pytest.raises(DrainingError):
         with runtime.gate.admit():
             pytest.fail("must not execute")
+
+
+def test_write_state_retries_transient_permission_error(local_runtime, monkeypatch):
+    real_replace = os.replace
+    attempts = []
+
+    def flaky_replace(src, dst):
+        attempts.append((src, dst))
+        if len(attempts) < 3:
+            raise PermissionError(13, 'Access is denied', src, None, dst)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(processes.os, 'replace', flaky_replace)
+    monkeypatch.setattr(processes, 'STATE_IO_RETRY_DELAY', 0)
+
+    processes.write_state({'pid': 123, 'port': 4567})
+
+    assert len(attempts) == 3
+    assert processes.read_state() == {'pid': 123, 'port': 4567}
+    assert list(processes.runtime_dir().glob('process*.tmp')) == []
+
+
+def test_write_state_cleans_temp_file_when_permission_error_persists(local_runtime, monkeypatch):
+    attempts = []
+
+    def always_denied(src, dst):
+        attempts.append((src, dst))
+        raise PermissionError(13, 'Access is denied', src, None, dst)
+
+    monkeypatch.setattr(processes.os, 'replace', always_denied)
+    monkeypatch.setattr(processes, 'STATE_IO_RETRY_ATTEMPTS', 3)
+    monkeypatch.setattr(processes, 'STATE_IO_RETRY_DELAY', 0)
+
+    with pytest.raises(PermissionError):
+        processes.write_state({'pid': 123})
+
+    assert len(attempts) == 3
+    assert list(processes.runtime_dir().glob('process*.tmp')) == []
+
+
+def test_read_state_retries_transient_permission_error(local_runtime, monkeypatch):
+    from pathlib import Path
+
+    processes.write_state({'pid': 321, 'port': 7654})
+    real_read_text = Path.read_text
+    attempts = []
+
+    def flaky_read_text(self, *args, **kwargs):
+        if self.name == 'process.json':
+            attempts.append(self)
+            if len(attempts) < 3:
+                raise PermissionError(13, 'Access is denied', str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', flaky_read_text)
+    monkeypatch.setattr(processes, 'STATE_IO_RETRY_DELAY', 0)
+
+    assert processes.read_state() == {'pid': 321, 'port': 7654}
+    assert len(attempts) == 3
