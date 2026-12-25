@@ -2,6 +2,13 @@
 
 The cross-platform client and Windows server support Python 3.9+. The server runs alongside full QMT (BigQMT) with 64-bit Python.
 
+## Core principles and scope
+
+- **KISS / DRY / YAGNI**: Choose the simplest readable solution that solves the problem correctly and optimize only with evidence. Centralize duplicate implementations of the same rule in the owning module, without merging logic that changes for different reasons. Implement only current requirements; introduce abstractions or adapters only when a real extension or replacement need exists.
+- Change code only for explicit requirements, existing contracts or demonstrated issues. Reject patch-style fixes; use the smallest sufficient solution. Keep small changes within the existing structure, remove dead code within the change scope, and when replacing internal interfaces migrate all callers and tests together and remove obsolete entry points.
+- Verify synthetic counterexamples against real call paths, interface contracts or representative data so their premises hold in the target environment. When reviewing or investigating issues, state the trigger, reachability, expected behavior, actual behavior and impact, distinguishing new regressions from pre-existing issues.
+- Normalize external data at boundaries so core logic accepts only the agreed format. Fail fast on missing required fields or contract violations; do not guess fallback values or add redundant compatibility paths.
+
 ## Behavior to preserve
 
 - RPC must [start without QMT](tests/test_startup_recovery.py). Health checks report `connected=False` until the bridge connects. Recover without restarting RPC.
@@ -29,7 +36,7 @@ python -m pip install -e ".[server,dev]"
 python -m pytest tests/ -v -m "not live"
 ```
 
-Cover fixes with regression tests using the synthetic bridge in `tests/fixtures.py`. `bash scripts/test.sh` runs the client subset. Live tests require `QMT_RPYC_LIVE=1` and a configured client profile. `QMT_RPYC_PROFILE` defaults to `default`. Report Windows and live QMT checks separately.
+Cover fixes with regression tests for observable behavior and concrete risks using the synthetic bridge in `tests/fixtures.py`, with no real external side effects. Do not test the wording or layout of prompts, docs or skills. During refactors, verify new code against the existing test suite first and do not weaken existing tests to mask behavior changes. `bash scripts/test.sh` runs the client subset. Live tests require `QMT_RPYC_LIVE=1` and a configured client profile. `QMT_RPYC_PROFILE` defaults to `default`. Report Windows and live QMT checks separately.
 
 ### Windows server
 
@@ -44,9 +51,8 @@ scripts\setup.bat
 
 ## Coding style
 
-- Use the simplest clear solution for current requirements. Extract shared logic when it repeats. Avoid speculative abstractions and premature optimization.
 - Treat existing objects as immutable. Return a new object for each update.
-- Organize modules by domain. Aim for 200–400 lines per file and keep files under 800 lines. Keep functions under 50 lines and use early returns to limit nesting to four levels.
+- Organize modules by domain and use early returns to limit nesting to four levels.
 - Validate user input, file contents and API responses at system boundaries. Use existing schemas and reject invalid data early with a clear error.
 - Handle errors explicitly. Give users actionable messages and log diagnostic context on the server. Never silently discard errors.
 - Use descriptive names. In Python, use `snake_case` for functions and variables, `PascalCase` for classes and `UPPER_SNAKE_CASE` for constants. Prefer `is`, `has`, `should` or `can` prefixes for booleans. In other languages, follow the language's naming conventions.
@@ -56,6 +62,6 @@ scripts\setup.bat
 ## Repository conventions
 
 - Each instance is for one user on a trusted LAN. The [shared key](SECURITY.md) grants full access, including trading. Keep real keys, account IDs, certificates, local QMT paths and logs out of Git and release artifacts.
-- Use both READMEs for quickstarts, [setup](docs/setup.md) and [usage](docs/usage.md) for walkthroughs, `docs/api/` for caller behavior and `CONTEXT.md` for terms. Keep decisions, tradeoffs and implementation in one `docs/design/` page per topic. Link to authoritative definitions of versions and schemas.
+- Keep `README.md` focused on product positioning, setup and a minimal example; do not update user docs for internal details or changes unless needed. Keep [setup](docs/setup.md) and [usage](docs/usage.md) for walkthroughs, `docs/api/` for caller behavior and `CONTEXT.md` for terms. Keep decisions, tradeoffs and implementation in one `docs/design/` page per topic, updating affected docs in place, removing obsolete text and keeping links valid. Do not add patch docs, phase plans, acceptance logs, test-count ledgers or troubleshooting diaries. Link to authoritative definitions of versions and schemas.
 - Use one Conventional Commit per logical change. Explain changes and tests in PRs.
 - Follow the [release checklist](docs/versioning.md#发布检查). Never reuse a published version or move a release tag.
