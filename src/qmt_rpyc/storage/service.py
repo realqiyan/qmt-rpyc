@@ -68,6 +68,7 @@ class PersistentData:
         self.adjustment = adjustment or AdjustmentPolicy()
         self.fill = fill or FillPolicy()
         self.locks = PartitionLocks()
+        self._today_sessions = {}
 
     def call(self, operation, method, request):
         capability = self.source.capabilities.operations[operation]
@@ -303,7 +304,8 @@ class PersistentData:
         """Return rows and staged write; callers can atomically publish dependencies."""
         context = context or QueryTime(self.clock())
         start, end = self.bounds(request, context)
-        if not request.refresh:
+        # SQLite can never satisfy a calendar window that includes today.
+        if not request.refresh and (category != 'trading_dates' or end < context.today):
             cached = self.read(partition, start, end, category, state, state_category, context)
             if cached is not None:
                 hit = (cached.state_updated is not None) if state else (not gaps(start, end, cached.coverage))
@@ -351,25 +353,63 @@ class PersistentData:
             if (request.end and request.end > today) or (request.start and request.start > today):
                 raise ProviderError('INVALID_ARGUMENTS', 'market.get_trading_dates', 'future calendar coverage is not verified')
             start, end = self.bounds(request, context)
-            if request.refresh or request.count is not None or request.start is None or end != today:
-                # Open and counted calendars may not infer a beginning from the
-                # earliest stored day, so they keep the original source path.
+            if end != today:
                 return self._closed_dates(request, context)
-            partition = Partition('trading_dates', request.market)
-            cached = self.read(partition, start, end, 'trading_dates', context=context)
-            history_end, tail_start = self.live_split(
-                start, end, today, self.proven_end(cached.coverage) if cached else None)
-            if history_end is None:
-                return self._closed_dates(request, context)
-            rows = self._closed_dates(replace(request, end=history_end), context)
-            tail, writes = self._tail_dates(request, partition, tail_start, end, context)
-            self.repository.write(writes)
-            return tuple(sorted(set(rows) | set(tail)))
+
+            observed, session = self._today_sessions.get(request.market, (None, None))
+            if (not request.refresh and session == today
+                    and self.policies['trading_dates'].valid(observed, context.started)):
+                if start == today or request.count == 1:
+                    return (today,)
+                if request.start is not None:
+                    return self._closed_dates(replace(request, end=today - DAY), context) + (today,)
+                if request.count is not None:
+                    suffix = self._counted_dates(request, context)
+                    if suffix is not None:
+                        return suffix
+
+            rows = self._through_today(request, context)
+            # A delayed bar request may have started before a newer calendar
+            # read. Keep the timestamp of a retraction but never serve it as a hit.
+            if observed is None or observed <= context.started:
+                session = today if rows and rows[-1] == today else None
+                self._today_sessions[request.market] = context.started, session
+            return rows
+
+    def _counted_dates(self, request, context):
+        """Only a continuously covered suffix can supply the days before today."""
+        yesterday = context.today - DAY
+        cached = self.read(Partition('trading_dates', request.market), FULL_START, yesterday,
+                           'trading_dates', context=context)
+        if cached is None or len(cached.rows) < request.count - 1:
+            return None
+        suffix = covered_suffix(yesterday, cached.coverage)
+        rows = cached.rows[-(request.count - 1):]
+        if suffix is None or rows[0] < suffix:
+            return None
+        return rows + (context.today,)
+
+    def _through_today(self, request, context):
+        """Read at least today's session from the source, preserving open and counted windows."""
+        today = context.today
+        if request.refresh or request.start is None or request.start == today:
+            return self._closed_dates(request, context)
+        partition = Partition('trading_dates', request.market)
+        cached = self.read(partition, request.start, today - DAY, 'trading_dates', context=context)
+        history_end, tail_start = self.live_split(
+            request.start, today, today, self.proven_end(cached.coverage) if cached else None)
+        if history_end is None:
+            return self._closed_dates(request, context)
+        rows = self._closed_dates(replace(request, end=history_end), context)
+        tail, writes = self._tail_dates(request, partition, tail_start, today, context)
+        self.repository.write(writes)
+        return rows + tail
 
     def _closed_dates(self, request, context):
+        if request.end is None:
+            request = replace(request, end=context.today)
         rows, write = self.range_read(Partition('trading_dates', request.market), request, 'trading_dates',
-            lambda: self.call('market.get_trading_dates', self.source.market.get_trading_dates,
-                              replace(request, end=request.end or context.today)),
+            lambda: self.call('market.get_trading_dates', self.source.market.get_trading_dates, request),
             lambda day: day, context=context)
         self.repository.write((write,) if write else ())
         return rows
