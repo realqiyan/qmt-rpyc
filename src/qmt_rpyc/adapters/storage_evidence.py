@@ -29,6 +29,8 @@ class ConservativeEvidence:
     is sufficient for unfilled bars. Missing/suspended sessions stay unknown.
     Source-specific proofs can be injected without changing repositories.
     """
+    reads_all_dividends = False
+
     def market_for(self, code):
         return None
 
@@ -79,10 +81,12 @@ class QmtCoverage(ConservativeEvidence):
 
 
 class BigQmtCoverage(QmtCoverage):
+    # ReferenceAdapter validates the entire per-security collection before
+    # applying any requested date filters.
+    reads_all_dividends = True
+
     def assess(self, dataset, request, rows, start, end, calendar=None):
         if dataset == 'dividend_events':
-            # ReferenceAdapter reads the complete explicit event-pair collection
-            # before applying request dates locally, validating even excluded rows.
             # Only closed historical intervals (end < today) may claim permanent
             # reusable coverage; open or current-day queries must recheck daily.
             today = market_day(self.clock())

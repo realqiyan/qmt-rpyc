@@ -297,10 +297,10 @@ def test_bounded_dividend_query_does_not_poison_adjustment_state_or_history(setu
                         evidence=BigQmtCoverage(source,clock=lambda:now[0]),adjustment=AdjustmentPolicy())
     # Cache unadjusted daily bars so adjusted daily_bars derives locally from cached events.
     real.daily_bars(DailyBarsQuery(('600000.SH',),START,END,adjustment='none',fill_data=False)).require_all()
-    # Bounded queries with end >= today (including start >= today) must not set cache_state='adjustment'.
+    # A bounded response must not replace the full collection with its filtered rows.
     assert real.dividends(DividendQuery('600000.SH',start=date(2025,1,1)))==(ev_recent,)
     assert real.dividends(DividendQuery('600000.SH',start=today))==()
-    # Unbounded query on the same day must still fetch and return the 2024 event.
+    # The full collection still includes the earlier event.
     assert real.dividends(DividendQuery('600000.SH'))==(ev_old,ev_recent)
     # Adjusted daily bars must also derive using the full event history (including 2024).
     source.fail=True

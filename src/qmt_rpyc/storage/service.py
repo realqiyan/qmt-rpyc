@@ -300,18 +300,23 @@ class PersistentData:
             logger.exception('Unexpected failure while reading the stored calendar')
             return None
 
-    def range_read(self, partition, request, category, load, row_date, *, state='', state_category=None, context=None):
+    def range_read(self, partition, request, category, load, row_date, *, state='', state_category=None,
+                   context=None, window=None):
         """Return rows and staged write; callers can atomically publish dependencies."""
         context = context or QueryTime(self.clock())
         start, end = self.bounds(request, context)
+        # An event lookup may be narrower than the complete source collection.
+        # A closed window still uses historical coverage after the daily check expires.
+        lo, hi = window or (start, end)
+        check = state if hi >= context.today else ''
         # SQLite can never satisfy a calendar window that includes today.
-        if not request.refresh and (category != 'trading_dates' or end < context.today):
-            cached = self.read(partition, start, end, category, state, state_category, context)
+        if not request.refresh and (category != 'trading_dates' or hi < context.today):
+            count = getattr(request, 'count', None)
+            cached = self.read(partition, lo, hi, category, check, state_category, context)
             if cached is not None:
-                hit = (cached.state_updated is not None) if state else (not gaps(start, end, cached.coverage))
+                hit = cached.state_updated is not None if check else not gaps(lo, hi, cached.coverage)
                 if hit:
-                    rows = tuple(row for row in cached.rows if start <= row_date(row) <= end)
-                    count = getattr(request, 'count', None)
+                    rows = tuple(row for row in cached.rows if lo <= row_date(row) <= hi)
                     return (rows[-count:] if count else rows), None
         rows = tuple(load())
         if any(not start <= row_date(row) <= end for row in rows):
@@ -431,14 +436,22 @@ class PersistentData:
 
     def dividends(self, request):
         with self.locks.hold(('security', request.code)):
-            context = QueryTime(self.clock())
-            unbounded = request.start is None and request.end is None
-            state, state_category = ('adjustment', 'adjustment_events') if unbounded else ('', None)
-            rows, write = self.range_read(Partition('dividend_events', request.code), request, 'dividend_events',
-                lambda: self.call('reference.get_dividend_events', self.source.reference.get_dividend_events, request),
-                lambda row: row.event_date, state=state, state_category=state_category, context=context)
+            rows, write = self._dividend_rows(request, QueryTime(self.clock()))
             self.repository.write((write,) if write else ())
             return rows
+
+    def _dividend_rows(self, request, context):
+        """Only an unfiltered collection can attest the event set for adjustment."""
+        query = DividendQuery(request.code, refresh=request.refresh) if self.evidence.reads_all_dividends else request
+        start, end = self.bounds(request, context)
+        unbounded = query.start is None and query.end is None
+        state, category = ('adjustment', 'adjustment_events') if unbounded else ('', None)
+        rows, write = self.range_read(Partition('dividend_events', query.code), query, 'dividend_events',
+            lambda: self.call('reference.get_dividend_events', self.source.reference.get_dividend_events, query),
+            lambda row: row.event_date, state=state, state_category=category, context=context, window=(start, end))
+        if query != request:
+            rows = tuple(row for row in rows if start <= row.event_date <= end)
+        return rows, write
 
     def financials(self, request):
         def one(code):
@@ -618,9 +631,7 @@ class PersistentData:
         if request.adjustment == 'none':
             return (), (), True
         event_query = DividendQuery(code, refresh=request.refresh)
-        events, event_write = self.range_read(Partition('dividend_events', code), event_query, 'dividend_events',
-            lambda: self.call('reference.get_dividend_events', self.source.reference.get_dividend_events, event_query),
-            lambda row: row.event_date, state='adjustment', state_category='adjustment_events', context=context)
+        events, event_write = self._dividend_rows(event_query, context)
         return events, ((event_write,) if event_write else ()), (event_write is None or event_write.reusable)
 
     def _history_bars(self, request, partition, start, end, tail, cached, context):
