@@ -632,10 +632,9 @@ class PersistentData:
             return ()
         if write.reusable or not sessions:
             return (write,)
-        return self._verified_runs(write, sessions)
+        return self._verified_runs(write, sessions, evidence_request, context)
 
-    @staticmethod
-    def _verified_runs(write, sessions):
+    def _verified_runs(self, write, sessions, request, context):
         """Split only internal gaps bracketed by actual source bars. A short
         calendar or a truncated price window cannot prove any such split.
         """
@@ -646,12 +645,14 @@ class PersistentData:
         # A refresh first revokes old coverage, including gaps, in this same
         # transaction. Ordinary reads never erase unobserved ranges.
         writes = [] if write.preserve_coverage else [replace(write, rows=())]
+        # Only a verified preceding session can distinguish a leading holiday
+        # from the beginning of the calendar. Never extrapolate the tail.
+        first = write.start if self._verified_start(request, write.start, sessions, context) else sessions[0]
         for present, group in groupby(sessions, by_day.__contains__):
             if present:
                 rows = tuple(by_day[day] for day in group)
-                lo = write.start if rows[0].trade_date == sessions[0] else rows[0].trade_date
-                hi = write.end if rows[-1].trade_date == sessions[-1] else rows[-1].trade_date
-                writes.append(Write(write.partition, rows, lo, hi, True, write.updated))
+                lo = first if rows[0].trade_date == sessions[0] else rows[0].trade_date
+                writes.append(Write(write.partition, rows, lo, rows[-1].trade_date, True, write.updated))
         return tuple(writes)
 
     def derivable(self, request, events, start, end):

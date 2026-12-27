@@ -6,13 +6,14 @@ import pytest
 
 from qmt_rpyc.adapters.storage_evidence import BigQmtCoverage
 from qmt_rpyc.contracts.common import BatchResult, Success
+from qmt_rpyc.contracts.instruments import KnownDate
 from qmt_rpyc.contracts.market import DailyBarsQuery, DailyBarSeries, TradingDatesRequest
 from qmt_rpyc.storage.coverage import gaps
 from qmt_rpyc.storage.policy import Freshness
 from qmt_rpyc.storage.repository import Partition
 from qmt_rpyc.storage.service import PersistentData
 
-from tests.storage_test_helpers import START, END, bar, setup
+from tests.storage_test_helpers import START, END, bar, instrument, setup
 
 CODE = '600000.SH'
 DAY = timedelta(days=1)
@@ -175,6 +176,41 @@ def test_each_fully_recovered_gap_is_reused_while_another_remains_unknown(market
     source.calls.clear()
     assert data.daily_bars(WEEK).require_all()[CODE].rows == result
     assert bar_calls(source) == [(missing[-1], missing[-1])]
+
+
+@pytest.mark.parametrize('edge', [START, END])
+def test_partial_runs_do_not_hide_a_later_recovered_boundary(market, edge):
+    source, data, _ = market
+    original = source.rows
+    calendar = source.get_trading_dates
+    source.get_trading_dates = lambda req: tuple(day for day in calendar(req) if day != edge)
+    source.rows = tuple(row for row in original if row.trade_date not in (edge, START + 2 * DAY))
+    query = replace(WEEK, fill_data=False)
+    data.daily_bars(query).require_all()
+
+    source.rows = original
+    source.get_trading_dates = calendar
+    request = replace(query, start=edge, end=edge) if edge == START else replace(query, start=None, count=1)
+    assert data.daily_bars(request).require_all()[CODE].rows == (bar(edge),)
+    assert data.daily_bars(query).require_all()[CODE].rows == original[:-1]
+
+
+def test_verified_holiday_prefix_does_not_force_a_full_read_for_an_internal_gap(market):
+    source, data, _ = market
+    # The requested window starts on the weekend, with a missing session
+    # between two actual prices later in the window.
+    earlier = START - 3 * DAY
+    listed = replace(instrument(), listed_date=KnownDate(earlier))
+    source.get_details = lambda q: BatchResult((Success(CODE, listed),))
+    dates = (earlier,) + tuple(row.trade_date for row in source.rows)
+    gap = START + 2 * DAY
+    source.rows = tuple(bar(day) for day in dates if day != gap)
+    source.get_trading_dates = lambda q: tuple(day for day in dates if q.start <= day <= q.end)
+    request = replace(WEEK, start=earlier + DAY)
+    expected = data.daily_bars(request).require_all()
+    source.calls.clear()
+    assert data.daily_bars(request).require_all() == expected
+    assert bar_calls(source) == [(gap, gap)]
 
 
 def test_daily_stats_count_a_cached_stretch_between_two_holes_only_once(market):
