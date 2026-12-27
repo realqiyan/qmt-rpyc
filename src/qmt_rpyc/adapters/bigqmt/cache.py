@@ -67,12 +67,15 @@ class DiscoveryCache:
             self.pending.clear()
             self.values.clear()
 
-    def discard_matching(self, matches):
+    def discard_matching(self, select_keys):
+        """Select and invalidate related entries atomically, including pending loads."""
         with self.lock:
-            for key in self.pending.keys() | self.values.keys():
-                if matches(key):
-                    self.pending.pop(key, None)
-                    self.values.pop(key, None)
+            groups = {key: value for key, (_, value) in self.values.items()}
+            for key in self.pending:
+                groups.setdefault(key, ())
+            for key in select_keys(groups):
+                self.pending.pop(key, None)
+                self.values.pop(key, None)
 
     def info(self):
         with self.lock:

@@ -1,7 +1,7 @@
 """Typed provider interfaces; implementations need no RPC dependencies."""
 from dataclasses import dataclass
 from datetime import date
-from typing import AbstractSet, Callable, Optional, Protocol, Tuple, runtime_checkable
+from typing import AbstractSet, Callable, Mapping, Optional, Protocol, Tuple, runtime_checkable
 
 from qmt_rpyc.contracts.common import BatchResult, CachedCodesRequest, CodesRequest, EmptyRequest, RefreshRequest
 from qmt_rpyc.contracts.downloads import (
@@ -107,7 +107,8 @@ class ContractLookup(Protocol):
 class SupportsContractLookup(Protocol):
     def with_contract_lookup(self, lookup: ContractLookup) -> OptionsProvider: ...
 
-    def invalidate_discovery(self, underlyings: AbstractSet[str]) -> None: ...
+    def invalidate_discovery(self, underlyings: AbstractSet[str], observed: Mapping[str, Tuple[str, date]],
+                             replacing: Optional[str]) -> AbstractSet[str]: ...
 
 
 class FinancialsProvider(Protocol):

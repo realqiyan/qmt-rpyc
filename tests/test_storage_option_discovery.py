@@ -217,17 +217,51 @@ def test_directory_scan_neither_consumes_nor_publishes_chain_terms(market, monke
     assert market.calls['option_codes'] == 2
 
 
-def test_explicit_term_correction_rechecks_membership_without_rescanning_terms(market):
+@pytest.mark.parametrize('previous', ['complete', 'partial', 'expired'])
+def test_explicit_term_correction_rechecks_membership_without_rescanning_terms(market, previous):
     options = market.options
-    options.get_expiry_dates(DATES)
     code = market.codes[0]
+    if previous == 'partial':
+        market.changes[code] = {'OptUnit': 0}
+    elif previous == 'expired':
+        options.data.policies = dict(market.policies, option_contracts=Freshness('ttl', 60))
+    options.get_expiry_dates(DATES)
+    if previous == 'expired':
+        market.now[0] += timedelta(seconds=61)
     market.changes[code] = {'ExpireDate': 20261028}
     market.reads.clear()
     terms = options.get_contract_details(CachedCodesRequest((code,), refresh=True)).require_all()
     new = terms[code].expiry_date
     assert new == date(2026, 10, 28)
-    assert options.get_expiry_dates(DATES).dates == (EXPIRY, new)
     assert code not in options.get_option_chain(CHAIN).contract_codes
     assert options.get_option_chain(OptionChainRequest(ETF, new)).contract_codes == (code,)
-    assert market.reads == [code]
+    assert options.get_expiry_dates(DATES).dates == (EXPIRY, new)
+    expected_reads = market.codes if previous == 'expired' else [code]
+    assert market.reads == expected_reads
     assert market.calls['option_codes'] == 2
+
+
+@pytest.mark.parametrize('via', ['details', 'chain', 'expiry', 'both_warm'])
+def test_corrected_underlying_drops_old_grouping(market, service, via):
+    code = market.codes[0]
+    other = '510300.SH'
+    market.codes[:] = [code]
+    market.changes[code] = {'OptUnit': 0}
+    options = market.options
+    assert options.get_expiry_dates(DATES).dates == (EXPIRY,)
+    new_chain = OptionChainRequest(other, EXPIRY)
+    if via == 'both_warm':
+        service._synthetic_context.get_option_undl_data = lambda ticker: []
+        assert options.get_option_chain(new_chain).contract_codes == ()
+    service._synthetic_context.get_option_undl_data = lambda ticker: [code] if ticker == other else []
+    market.changes[code] = {'OptUndlCode': '510300'}
+    if via in ('details', 'both_warm'):
+        terms = options.get_contract_details(CachedCodesRequest((code,), refresh=via == 'details')).require_all()
+        assert terms[code].underlying == other
+    elif via == 'chain':
+        assert options.get_option_chain(new_chain).contract_codes == (code,)
+    else:
+        assert options.get_expiry_dates(ExpiryDatesRequest(other, refresh=True)).dates == (EXPIRY,)
+    assert options.get_option_chain(CHAIN).contract_codes == ()
+    assert options.get_expiry_dates(DATES).dates == ()
+    assert options.get_option_chain(new_chain).contract_codes == (code,)

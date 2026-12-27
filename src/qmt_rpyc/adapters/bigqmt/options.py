@@ -72,8 +72,24 @@ class OptionsAdapter:
     def with_contract_lookup(self, lookup: ContractLookup):
         return OptionsAdapter(self.reader, self.workers, self.market_date, self.cache, lookup)
 
-    def invalidate_discovery(self, underlyings):
-        self.cache.discard_matching(lambda key: key[-1] in underlyings)
+    def invalidate_discovery(self, underlyings, observed, replacing):
+        # Discovery can outlive the full terms or succeed without them.
+        # Check the actual cached memberships before publishing corrections.
+        affected = set(underlyings)
+
+        def conflicts(groups):
+            for key, candidates in groups.items():
+                owner = key[-1]
+                for code, expiry in candidates:
+                    current = observed.get(code)
+                    if current is not None and current != (owner, expiry):
+                        affected.update((owner, current[0]))
+            # A complete discovery publishes its own replacement in this flight.
+            affected.discard(replacing)
+            return [key for key in groups if key[-1] in affected]
+
+        self.cache.discard_matching(conflicts)
+        return affected
 
     def cache_token(self):
         token = getattr(self.reader, 'cache_token', None)

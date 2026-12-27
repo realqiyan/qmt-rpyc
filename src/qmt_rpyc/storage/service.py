@@ -219,23 +219,28 @@ class PersistentData:
                     results[item.code] = item
                     if isinstance(item,Success):
                         writes.append(self._detail_write(dataset, item.code, item.value, started))
-                if contracts and request.refresh and isinstance(self.source.options, SupportsContractLookup):
-                    writes.extend(self._changed_expiries(loaded, started))
+                if contracts and isinstance(self.source.options, SupportsContractLookup):
+                    observed = {item.code: (item.value.underlying, item.value.expiry_date)
+                                for item in loaded.items if isinstance(item, Success)}
+                    writes.extend(self._changed_expiries(observed, started, request.refresh))
                 self.repository.write(writes)
             return BatchResult(tuple(results[code] for code in request.codes))
 
-    def _changed_expiries(self, loaded, started):
+    def _changed_expiries(self, observed, started, refresh, replacing=None):
         # Individual contracts can disprove a previous grouping. Only a fresh
         # membership list can establish the complete replacement.
-        current = {item.code: item.value for item in loaded.items if isinstance(item, Success)}
-        previous, _ = self._cached_details('option_contracts', tuple(current), refresh=False)
+        if not observed:
+            return []
         affected = set()
-        for code, old in previous.items():
-            new = current[code]
-            if old.underlying != new.underlying or old.expiry_date != new.expiry_date:
-                affected.update((old.underlying, new.underlying))
-        if affected:
-            self.source.options.invalidate_discovery(affected)
+        if refresh:
+            previous, _ = self._cached_details('option_contracts', tuple(observed), refresh=False)
+            for code, (owner, expiry) in observed.items():
+                old = previous.get(code)
+                if old is None:
+                    affected.add(owner)
+                elif (old.underlying, old.expiry_date) != (owner, expiry):
+                    affected.update((old.underlying, owner))
+        affected = self.source.options.invalidate_discovery(affected, observed, replacing)
         return [Write(Partition('option_expiry_dates', code), (), FULL_START, FULL_END, False, started)
                 for code in affected]
 
@@ -267,7 +272,8 @@ class PersistentData:
             if tuple(item.code for item in loaded) != missing:
                 raise ValueError('incomplete option discovery')
             by_code.update((item.code, item) for item in loaded)
-            writes = []
+            observed = {item.code: (underlying, item.expiry) for item in loaded}
+            writes = self._changed_expiries(observed, started, refresh, replacing=underlying)
             for item in loaded:
                 if item.contract is not None:
                     writes.append(self._detail_write('option_contracts', item.code, item.contract, started))
