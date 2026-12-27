@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.10] - 2026-12-27
+
+- Preserve daily bars when the QMT calendar covers a shorter history. Verify suspension fills and historical adjustment cutoffs, and recheck cached prices when the calendar changes.
+- Reuse verified price intervals around gaps, limit counted history reads to the required SQLite rows, and share one validated dividend collection between event queries and price adjustments.
+- Reuse confirmed trading days within the Shanghai market day while continuing to fetch current daily prices from QMT.
+- Share validated option terms across expiry, chain and contract queries. Invalidate affected chains when QMT corrects a contract's expiry or underlying, including when earlier terms were incomplete or expired.
+- Add `bridge.cache_stats` to authenticated, opt-in diagnostics for cache hits, source reads, timings and SQLite usage.
+- Keep the public contract and BigQMT bridge compatibility identifiers at 10.
+
 ## [0.10.9] - 2026-12-16
 
 - Retry transient `PermissionError` when replacing or reading the local `process.json` state file, and clean up temporary state files on persistent errors. This fixes Windows server startup failures when `qmt-rpyc-server start` polls `status()` while the background process writes `process.json`.
