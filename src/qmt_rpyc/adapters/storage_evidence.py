@@ -30,6 +30,7 @@ class ConservativeEvidence:
     Source-specific proofs can be injected without changing repositories.
     """
     reads_all_dividends = False
+    supports_daily_segments = False
 
     def market_for(self, code):
         return None
@@ -84,6 +85,9 @@ class BigQmtCoverage(QmtCoverage):
     # ReferenceAdapter validates the entire per-security collection before
     # applying any requested date filters.
     reads_all_dividends = True
+    # Raw, unfilled daily reads use independent per-session records. This
+    # does not extend to a source's adjusted or suspension-filled results.
+    supports_daily_segments = True
 
     def assess(self, dataset, request, rows, start, end, calendar=None):
         if dataset == 'dividend_events':
