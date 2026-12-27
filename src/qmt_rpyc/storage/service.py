@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from functools import partial
 import logging
 import math
+from typing import Callable, Optional
 
 from qmt_rpyc.adapters.errors import ProviderError
 from qmt_rpyc.adapters.storage_evidence import ConservativeEvidence
@@ -20,7 +21,7 @@ from qmt_rpyc.contracts.validation import validate_result
 from qmt_rpyc.market_time import market_day, utc_now
 from qmt_rpyc.transport import codec
 
-from .adjustment import AdjustmentPolicy, FillPolicy, UnsupportedDerivation
+from .adjustment import AdjustmentPolicy, FillPolicy, IncompleteCalendar, UnsupportedDerivation
 from .concurrency import PartitionLocks
 from .coverage import gaps, covered, covered_suffix
 from .repository import Partition, Write
@@ -40,6 +41,12 @@ class QueryTime:
     @property
     def today(self):
         return market_day(self.started)
+
+
+@dataclass(frozen=True)
+class BarQuery(QueryTime):
+    """Per-security acquisition time and a calendar reader shared by this batch."""
+    read_sessions: Callable[[TradingDatesRequest, QueryTime], Optional[tuple]]
 
 
 @dataclass(frozen=True)
@@ -200,13 +207,16 @@ class PersistentData:
             return None, None
         return history_end, history_end + DAY
 
-    def calendar(self, request, start, end, context=None):
-        """Source sessions for evidence, reusing closed calendar coverage when valid."""
+    def calendar(self, request, start, end, context: BarQuery):
         market = self.evidence.market_for(request.codes[0])
         if market is None or start > end:
             return None
+        query = TradingDatesRequest(market, start, end, refresh=request.refresh)
+        return context.read_sessions(query, context)
+
+    def _load_sessions(self, query, context):
         try:
-            return self.trading_dates(TradingDatesRequest(market, start, end), context)
+            return self.trading_dates(query, context)
         except (ProviderError, ValueError, TypeError, KeyError, codec.ProtocolError):
             # Evidence that cannot get the calendar simply proves nothing; the
             # caller still answers from the source.
@@ -246,14 +256,15 @@ class PersistentData:
         return rows, Write(partition, rows, start, end, proof.reusable, context.started, state,
                            preserve_coverage=not request.refresh)
 
-    def historical_write(self, partition, request, rows, start, end, context, row_date):
+    def historical_write(self, partition, request, rows, start, end, context, row_date, calendar=None):
         """Only days closed when acquisition began may enter historical storage."""
         end = min(end, context.today - DAY)
         if start > end:
             return None
         closed = tuple(row for row in rows if row_date(row) <= end)
         query = replace(request, end=end) if request.end is not None else request
-        calendar = partial(self.calendar, query, start, end, context) if partition.dataset == 'daily_bars' else None
+        if partition.dataset == 'daily_bars' and calendar is None:
+            calendar = partial(self.calendar, query, start, end, context)
         proof = self.evidence.assess(partition.dataset, query, closed, start, end, calendar)
         if not proof.reusable and (start == FULL_START or getattr(request, 'count', None) is not None or not closed):
             return None
@@ -352,8 +363,24 @@ class PersistentData:
         """Answer one security at a time against its own proven cache boundary."""
         # A counted request has no beginning to resolve, so it needs no listing date.
         listed = self.listing_dates(request.codes) if request.count is None else {}
+        # Ordinary reads recheck coverage and freshness at each security's
+        # acquisition time. Only explicit refreshes share a fresh source read.
+        calendars = {}
+
+        def sessions(query, context):
+            if not query.refresh:
+                return self._load_sessions(query, context)
+            key = query, context.today
+            with self.locks.hold(('calendar', query.market)):
+                if key not in calendars:
+                    dates = self._load_sessions(query, context)
+                    if dates is None:
+                        return None
+                    calendars[key] = dates
+                return calendars[key]
+
         def one(code):
-            context = QueryTime(self.clock())
+            context = BarQuery(self.clock(), sessions)
             query = self.normalized(replace(request, codes=(code,)), code, context.today, listed)
             return self._daily(query, context)
         return self.batch(request, one)
@@ -379,16 +406,16 @@ class PersistentData:
         first = listed.get(code)
         return replace(request, start=first if first is not None and start < first <= end else start, end=end)
 
-    def raw_write(self, request, rows, started):
-        context = QueryTime(started)
-        rows = tuple(row for row in rows if row.trade_date < context.today)
+    def raw_write(self, request, rows, context, calendar):
+        today = context.today
+        rows = tuple(row for row in rows if row.trade_date < today)
         start, end = self.bounds(request, context)
         if request.start is None and rows:
             # Prove only the returned suffix, never claim a historical beginning.
             start = rows[0].trade_date
         evidence_request = replace(request, start=start, end=end, count=None) if rows else request
         return self.historical_write(Partition('daily_bars', request.codes[0]), evidence_request,
-                                     rows, start, end, context, lambda row: row.trade_date)
+                                     rows, start, end, context, lambda row: row.trade_date, calendar)
 
     def derivable(self, request, events, start, end):
         """Whether the bridge can reproduce this request's own result locally.
@@ -447,7 +474,10 @@ class PersistentData:
         cached = None if request.refresh else self.read(partition, start, end, 'daily_bars', context=context)
         history_end, tail_start = self.live_split(
             start, end, today, self.proven_end(cached.coverage) if cached else None)
-        if history_end is None:
+        has_history = cached is not None and any(lo <= end and hi >= start for lo, hi in cached.coverage)
+        if history_end is None or not has_history:
+            # A cold query already needs the full window. Do not read it twice
+            # when the response turns out to have unprovable coverage.
             return self._source_daily(request, events, event_proven, event_writes, context)
         # Closed count queries resolve their actual suffix start in _history_bars;
         # _answer checks support against that boundary instead of date.min.
@@ -467,9 +497,8 @@ class PersistentData:
         history = self._history_bars(request, partition, start, history_end, tail, cached, context)
         if isinstance(history, Failure):
             return history
-        return self._answer(request, code, history.start, end, history.rows + tail,
-                            history.complete, event_proven, events,
-                            event_writes + tail_writes + history.writes, context)
+        return self._answer(request, history, history_end, tail, tail_writes,
+                            event_proven, events, event_writes, context)
 
     def _adjustment_events(self, request, code, context):
         """Event dependency rows, the write that carries them, and their verdict."""
@@ -537,11 +566,41 @@ class PersistentData:
             return rows, ()
         return rows, (write,)
 
-    def _answer(self, request, code, start, end, rows, history_complete, event_proven, events, writes, context):
+    def _needs_sessions(self, request, start, events):
+        return request.fill_data or (request.adjustment == 'front' and bool(
+            self.relevant_events(request, events, start, request.end)))
+
+    def _history_changed(self, request, history, history_end, sessions, context):
+        """Only verified history promised one real bar per session. Never apply
+        this test to the live tail or to a freshly read suspension gap.
+        """
+        if history.start > history_end:
+            return False
+        if sessions is not None:
+            return tuple(row.trade_date for row in history.rows) != tuple(
+                day for day in sessions if day <= history_end)
+        # An unfilled read does not need a live calendar. Compare only the
+        # portion for which we have valid (possibly more recent) local evidence.
+        market = self.evidence.market_for(request.codes[0])
+        if market is None:
+            return False
+        calendar = self.read(Partition('trading_dates', market), history.start, history_end,
+                             'trading_dates', context=context)
+        if not calendar or not calendar.coverage:
+            return False
+        differences = set(calendar.rows).symmetric_difference(row.trade_date for row in history.rows)
+        return any(covered(day, calendar.coverage) for day in differences)
+
+    def _answer(self, request, history, history_end, tail, tail_writes, event_proven, events, event_writes, context):
         """Derive locally once every dependency is verified; otherwise ask the source."""
-        if history_complete and self.may_derive(request, events, start, end, event_proven):
+        code, start, end = request.codes[0], history.start, request.end
+        writes = event_writes + tail_writes + history.writes
+        if history.complete and self.may_derive(request, events, start, end, event_proven):
+            sessions = self.calendar(request, start, end, context) if self._needs_sessions(request, start, events) else None
+            if self._history_changed(request, history, history_end, sessions, context):
+                return self._source_daily(request, events, event_proven, event_writes, context)
             try:
-                return self._derive(request, code, start, end, rows, events, writes, context)
+                return self._derive(request, start, history.rows + tail, events, writes, sessions)
             except UnsupportedDerivation:
                 if request.event_cutoff is not None:
                     return self._cutoff_failure(code)
@@ -557,27 +616,29 @@ class PersistentData:
         # Unknown filling/event cases use the exact original query; no partial concatenation.
         return self._source_daily(request, events, event_proven, writes, context)
 
-    def _derive(self, request, code, start, end, rows, events, writes, context):
-        sessions = None
-        if rows and request.adjustment == 'front' and self.relevant_events(request, events, start, end):
+    def _derive(self, request, start, rows, events, writes, sessions):
+        if rows and request.adjustment == 'front' and self.relevant_events(request, events, start, request.end):
             # Native front can depend on the query beginning when events fall in a
             # gap between actual bars. Filled rows cannot prove that gap harmless.
-            sessions = self.calendar(request, start, end, context)
             if sessions is None or tuple(row.trade_date for row in rows) != sessions:
                 raise UnsupportedDerivation('front requires an actual bar for every source session')
-        if request.fill_data:
-            market = self.evidence.market_for(code)
-            if market is None:
-                raise UnsupportedDerivation('market mapping not verified')
         # The source fills after adjusting, so a halt crossing an ex-dividend date
         # keeps the adjusted series continuous; the same order is used here.
         adjusted = self.adjustment.derive(rows, self._cut_events(request, events), request.adjustment)
         if request.fill_data:
-            if sessions is None:
-                sessions = self.calendar(request, start, end, context)
+            try:
                 if sessions is None:
-                    raise UnsupportedDerivation('calendar unavailable for fill_data')
-            adjusted = self.fill.derive(adjusted, sessions, True)
+                    raise IncompleteCalendar('calendar unavailable for fill_data')
+                # A fully suspended window can have neither a raw bar nor a
+                # calendar entry, but QMT can still supply a filled row.
+                if not rows and not sessions:
+                    raise IncompleteCalendar('empty calendar and no actual bars')
+                adjusted = self.fill.derive(adjusted, sessions, True)
+            except IncompleteCalendar:
+                if request.event_cutoff is None or self.evidence.market_for(request.codes[0]) is None:
+                    raise
+                dates = self._verified_fill_dates(request, start, rows)
+                adjusted = self.fill.derive(adjusted, dates, True)
         if request.count is not None:
             # A counted request counts filled rows too, so the trim follows the filling.
             adjusted = adjusted[-request.count:]
@@ -590,6 +651,22 @@ class PersistentData:
         result = DailyBarSeries(adjusted, request.adjustment)
         self.repository.write(writes)
         return result
+
+    def _verified_fill_dates(self, request, start, rows):
+        """A cutoff rules out the source's latest adjustment. Verify the source's
+        unadjusted fill against the actual bars before using just its dates.
+        A counted query needs the real anchor even if filling trims it away.
+        """
+        query = replace(request, adjustment='none', event_cutoff=None)
+        if rows and request.count is not None:
+            query = replace(query, start=start, count=None)
+        item = self.call('market.get_daily_bars', self.source.market.get_daily_bars, query).items[0]
+        if isinstance(item, Failure):
+            raise UnsupportedDerivation('source cannot verify fill dates')
+        dates = tuple(row.trade_date for row in item.value.rows)
+        if self.fill.derive(rows, dates, True) != item.value.rows:
+            raise UnsupportedDerivation('source fill disagrees with actual daily bars')
+        return dates
 
     def _source_daily(self, request, events, event_proven, writes, context):
         """Answer from the source.
@@ -617,8 +694,10 @@ class PersistentData:
         raw = self.call('market.get_daily_bars', self.source.market.get_daily_bars, raw_request).items[0]
         if isinstance(raw, Failure):
             return raw
-        write = self.raw_write(raw_request, raw.value.rows, context.started)
-        staged = writes + ((write,) if write else ())
+        if not raw.value.rows and request.fill_data and request.event_cutoff is None:
+            # Only the source can supply the price preceding a fully suspended
+            # window. An empty raw window also establishes no reusable coverage.
+            return self._source_answer(request, writes)
         if request.count is not None:
             # A counted read has no beginning of its own: its span is the rows it
             # returned, which is what event checks, filling, and the trim work over.
@@ -627,9 +706,18 @@ class PersistentData:
             derivable = (not raw.value.rows and not request.fill_data) or self.may_derive(request, events, start, end, event_proven)
             if request.event_cutoff is not None and not derivable:
                 return self._cutoff_failure(request.codes[0])
+        sessions = calendar = None
+        if derivable and self._needs_sessions(request, start, events):
+            sessions = self.calendar(request, start, end, context)
+            # Reuse the exact evidence consulted for filling. A failed read
+            # proves no sessions and must not trigger a second calendar call.
+            def calendar():
+                return () if sessions is None else tuple(day for day in sessions if day < today)
+        write = self.raw_write(raw_request, raw.value.rows, context, calendar)
+        staged = writes + ((write,) if write else ())
         if derivable:
             try:
-                return self._derive(request, request.codes[0], start, end, raw.value.rows, events, staged, context)
+                return self._derive(request, start, raw.value.rows, events, staged, sessions)
             except UnsupportedDerivation:
                 if request.event_cutoff is not None:
                     return self._cutoff_failure(request.codes[0])

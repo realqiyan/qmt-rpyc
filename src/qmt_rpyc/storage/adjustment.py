@@ -14,6 +14,10 @@ class UnsupportedDerivation(ValueError):
     pass
 
 
+class IncompleteCalendar(UnsupportedDerivation):
+    """The source has actual bars outside the supplied session list."""
+
+
 def _check_prices(o, h, l, c, pc, _isfinite=math.isfinite):
     if ((o is not None and not _isfinite(o))
             or (h is not None and not _isfinite(h))
@@ -229,6 +233,10 @@ class FillPolicy:
         if not fill:
             return tuple(rows)
         known = {row.trade_date: row for row in rows}
+        # BigQMT can return a shorter calendar than its actual daily history.
+        # Filling may insert missing sessions, but must never remove a bar.
+        if not known.keys() <= set(sessions):
+            raise IncompleteCalendar('calendar omits actual daily bars')
         result, previous = [], None
         for day in sessions:
             row = known.get(day)
