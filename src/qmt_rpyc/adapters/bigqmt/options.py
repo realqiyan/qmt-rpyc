@@ -10,6 +10,7 @@ from datetime import date
 from typing import Callable, Mapping, Optional, Protocol, Sequence
 
 from qmt_rpyc.adapters.errors import ItemFailure, ProviderError
+from qmt_rpyc.adapters.interfaces import ContractLookup, OptionCandidate
 from qmt_rpyc.contracts.common import (
     BatchResult, CodesRequest, Failure, ItemError, Success, validate_identity,
 )
@@ -47,15 +48,32 @@ def _unit(value):
     return int(value)
 
 
+def _contract(code, row, instrument):
+    if instrument is None or instrument == {}:
+        raise ItemFailure('MISSING_RESULT', 'option name unavailable')
+    v.identity(code, instrument)
+    value = dict(underlying=_underlying(row), name=instrument['InstrumentName'],
+                 option_type=row['optType'], expiry_date=v.day(row['ExpireDate']),
+                 strike_price=row['OptExercisePrice'], contract_unit=_unit(row['OptUnit']))
+    return decode(OptionContract, encode(value))
+
+
 class OptionsAdapter:
     def __init__(self, reader: OptionReader, workers: int = 8, market_date: Callable[[], date] = market_today,
-                 cache=None):
+                 cache=None, contract_lookup: Optional[ContractLookup] = None):
         if type(workers) is not int or workers < 1:
             raise ValueError('workers must be a positive integer')
         self.reader = reader
         self.workers = workers
         self.market_date = market_date
         self.cache = cache if cache is not None else DiscoveryCache()
+        self.contract_lookup = contract_lookup
+
+    def with_contract_lookup(self, lookup: ContractLookup):
+        return OptionsAdapter(self.reader, self.workers, self.market_date, self.cache, lookup)
+
+    def invalidate_discovery(self, underlyings):
+        self.cache.discard_matching(lambda key: key[-1] in underlyings)
 
     def cache_token(self):
         token = getattr(self.reader, 'cache_token', None)
@@ -81,13 +99,7 @@ class OptionsAdapter:
                     raise ItemFailure('NOT_FOUND', 'source returned no option')
                 v.identity(code, row)
                 instrument = row['_instrument'] if '_instrument' in row else v.read(self.reader.get_instrument_detail, code)
-                if instrument is None or instrument == {}:
-                    raise ItemFailure('MISSING_RESULT', 'option name unavailable')
-                v.identity(code, instrument)
-                value = dict(underlying=_underlying(row), name=instrument['InstrumentName'],
-                             option_type=row['optType'], expiry_date=v.day(row['ExpireDate']),
-                             strike_price=row['OptExercisePrice'], contract_unit=_unit(row['OptUnit']))
-                return Success(code, decode(OptionContract, encode(value)))
+                return Success(code, _contract(code, row, instrument))
             except ProviderError as exc:
                 if exc.category in ('NOT_CONNECTED', 'API_UNAVAILABLE'):
                     raise
@@ -99,20 +111,34 @@ class OptionsAdapter:
                     str(exc) if isinstance(exc, ItemFailure) else 'source item does not satisfy the contract'))
         return BatchResult(self._map(r.codes, one))
 
-    def _candidates(self, underlying, today, refresh=False):
+    def _candidates(self, underlying, today, refresh=False, *, reload_codes=False):
         token = self.cache_token()
+
         def check_instance():
             if self.cache_token() != token:
                 raise ProviderError('NOT_CONNECTED', '', 'bridge changed during option discovery')
-        def load():
-            value = self._load_candidates(underlying, today)
+
+        def read(codes):
+            candidates = self._read_candidates(underlying, codes)
             check_instance()
-            return value
-        value = self.cache.get(('options', token, today, underlying), load, refresh=refresh)
+            return candidates
+
+        def load():
+            codes = self._option_codes(underlying)
+            check_instance()
+            if self.contract_lookup is None:
+                candidates = read(codes)
+            else:
+                candidates = self.contract_lookup(underlying, today, codes, refresh, read)
+            check_instance()
+            return tuple((item.code, item.expiry) for item in candidates if item.expiry >= today)
+
+        value = self.cache.get(('options', token, today, underlying), load,
+                               refresh=refresh or reload_codes, warm=True)
         check_instance()
         return value
 
-    def _load_candidates(self, underlying, today):
+    def _option_codes(self, underlying):
         codes = v.read(self.reader.get_option_codes, underlying)
         if not isinstance(codes, (list, tuple)):
             raise ValueError('source option codes must be a sequence')
@@ -122,6 +148,9 @@ class OptionsAdapter:
             raise ValueError('duplicate option discovery identity')
         if len(codes) > 10000:
             raise ValueError('option discovery exceeds bounded source size')
+        return tuple(codes)
+
+    def _read_candidates(self, underlying, codes):
         rows = v.read(self.reader.get_option_details, codes) if codes else {}
         if not isinstance(rows, Mapping) or set(rows) != set(codes):
             raise ValueError('incomplete option discovery result')
@@ -130,12 +159,31 @@ class OptionsAdapter:
             v.identity(code, row)
             if _underlying(row) != underlying:
                 raise ValueError('source option underlying mismatch')
-            return code, v.day(row['ExpireDate'])
-        return tuple((code, expiry) for code, expiry in self._map(codes, one) if expiry >= today)
+            expiry = v.day(row['ExpireDate'])
+            # A bundled record can populate the detail cache without an extra
+            # instrument lookup. Discovery itself only requires identity and expiry.
+            contract = None
+            if self.contract_lookup is not None and '_instrument' in row:
+                try:
+                    contract = _contract(code, row, row['_instrument'])
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    logger.debug('Incomplete optional contract for %s', code, exc_info=True)
+            return OptionCandidate(code, expiry, contract)
+        return self._map(codes, one)
+
+    def has_current_contracts(self, underlying):
+        # A directory scan always checks native membership and expiries. It
+        # neither joins nor replaces a foreground lookup using persisted terms.
+        today = self.market_date()
+        rows = self._read_candidates(underlying, self._option_codes(underlying))
+        return any(row.expiry >= today for row in rows)
 
     def get_expiry_dates(self, r: ExpiryDatesRequest) -> ExpiryDates:
         today = self.market_date()
-        candidates = self._candidates(r.underlying, today, refresh=r.refresh)
+        # A persistent expiry miss needs a fresh membership list, even if a
+        # chain is still warm. Only an explicit refresh also bypasses terms.
+        candidates = self._candidates(r.underlying, today, refresh=r.refresh,
+                                      reload_codes=self.contract_lookup is not None)
         return ExpiryDates(today, tuple(sorted({expiry for _, expiry in candidates})))
 
     def get_option_chain(self, r: OptionChainRequest) -> OptionChain:

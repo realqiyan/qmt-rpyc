@@ -1,14 +1,15 @@
 """Read-through application service over typed providers and business repositories."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from functools import partial
+from functools import cached_property, partial
 import logging
 import math
 from typing import Callable, Optional
 
 from qmt_rpyc.adapters.errors import ProviderError
+from qmt_rpyc.adapters.interfaces import OptionCandidate, SupportsContractLookup
 from qmt_rpyc.adapters.storage_evidence import ConservativeEvidence
 from qmt_rpyc.contracts.common import BatchResult, CachedCodesRequest, Failure, ItemError, Success
 from qmt_rpyc.contracts.financials import FINANCIAL_TABLES, FinancialReports
@@ -103,7 +104,7 @@ class PersistentData:
                                     context.started if context else self.clock(),
                                     state, self.policies[state_category] if state_category else None)
 
-    def snapshot(self, partition, category, refresh, load, unpack, pack):
+    def snapshot(self, partition, category, refresh, load, unpack, pack, *, stored_by_loader=False):
         with self.locks.hold((partition.dataset, partition.entity)):
             if not refresh:
                 cached = self.read(partition, FULL_START, FULL_END, category, 'complete')
@@ -115,11 +116,31 @@ class PersistentData:
             # Start time is conservative if a source call crosses midnight.
             started = self.clock()
             value = load()
-            if isinstance(value, Failure):
+            if isinstance(value, Failure) or stored_by_loader:
                 return value
             rows = tuple(unpack(value))
             self.repository.write((Write(partition, rows, FULL_START, FULL_END, True, started, 'complete'),))
             return value
+
+    @contextmanager
+    def _detail_locks(self, codes):
+        # Discovery and direct detail requests take the same locks in the same order.
+        with ExitStack() as stack:
+            for code in sorted(codes):
+                stack.enter_context(self.locks.hold(('security', code)))
+            yield
+
+    def _cached_details(self, dataset, codes, refresh):
+        if refresh or not codes:
+            return {}
+        snapshots = self.repository.read_many(
+            dataset, codes, '', FULL_START, FULL_END, self.policies[dataset], self.clock(), 'complete')
+        return {code: cached.rows[0] for code, cached in (snapshots or {}).items()
+                if cached.state_updated is not None and len(cached.rows) == 1}
+
+    @staticmethod
+    def _detail_write(dataset, code, value, started):
+        return Write(Partition(dataset, code), (value,), FULL_START, FULL_END, True, started, 'complete')
 
     def details(self, request, contracts=False):
         dataset = 'option_contracts' if contracts else 'instruments'
@@ -127,23 +148,13 @@ class PersistentData:
         method = self.source.options.get_contract_details if contracts else self.source.instruments.get_details
         if not request.codes:
             return BatchResult(())
-        # Preserve the source's grouped reads (notably BigQMT option records).
-        # Sorted acquisition avoids deadlocks between overlapping batches.
-        with ExitStack() as stack:
-            for code in sorted(request.codes):
-                stack.enter_context(self.locks.hold(('security', code)))
-            results, missing = {}, []
-            cached_map = None if request.refresh else self.repository.read_many(
-                dataset, request.codes, '', FULL_START, FULL_END, self.policies[dataset], self.clock(), 'complete')
-            for code in request.codes:
-                cached = None if cached_map is None else cached_map.get(code)
-                if cached is not None and cached.state_updated is not None and len(cached.rows) == 1:
-                    results[code] = Success(code, cached.rows[0])
-                else:
-                    missing.append(code)
+        with self._detail_locks(request.codes):
+            cached = self._cached_details(dataset, request.codes, request.refresh)
+            results = {code: Success(code, value) for code, value in cached.items()}
+            missing = tuple(code for code in request.codes if code not in cached)
             if missing:
                 started = self.clock()
-                query = replace(request,codes=tuple(missing),refresh=True)
+                query = replace(request, codes=missing, refresh=True)
                 try:
                     loaded = self.call(operation,method,query)
                 except (ValueError, TypeError, KeyError, codec.ProtocolError):
@@ -158,10 +169,71 @@ class PersistentData:
                 for item in loaded.items:
                     results[item.code] = item
                     if isinstance(item,Success):
-                        writes.append(Write(Partition(dataset,item.code),(item.value,),FULL_START,FULL_END,
-                                            True,started,'complete'))
+                        writes.append(self._detail_write(dataset, item.code, item.value, started))
+                if contracts and request.refresh and isinstance(self.source.options, SupportsContractLookup):
+                    writes.extend(self._changed_expiries(loaded, started))
                 self.repository.write(writes)
             return BatchResult(tuple(results[code] for code in request.codes))
+
+    def _changed_expiries(self, loaded, started):
+        # Individual contracts can disprove a previous grouping. Only a fresh
+        # membership list can establish the complete replacement.
+        current = {item.code: item.value for item in loaded.items if isinstance(item, Success)}
+        previous = self._cached_details('option_contracts', tuple(current), refresh=False)
+        affected = set()
+        for code, old in previous.items():
+            new = current[code]
+            if old.underlying != new.underlying or old.expiry_date != new.expiry_date:
+                affected.update((old.underlying, new.underlying))
+        if affected:
+            self.source.options.invalidate_discovery(affected)
+        return [Write(Partition('option_expiry_dates', code), (), FULL_START, FULL_END, False, started)
+                for code in affected]
+
+    @cached_property
+    def option_source(self):
+        options = self.source.options
+        if isinstance(options, SupportsContractLookup):
+            return options.with_contract_lookup(self._option_candidates)
+        return options
+
+    def _option_candidates(self, underlying, today, codes, refresh, load):
+        # Only the source list establishes membership. A cached contract can
+        # supply terms for that code, never add a code to the current chain.
+        with self._detail_locks(codes):
+            started = self.clock()
+            if market_day(started) != today:
+                raise ProviderError('SOURCE_ERROR', '', 'market day changed during option discovery')
+            cached = self._cached_details('option_contracts', codes, refresh)
+            by_code = {code: OptionCandidate(code, value.expiry_date, value)
+                       for code, value in cached.items() if value.underlying == underlying}
+            missing = tuple(code for code in codes if code not in by_code)
+            # An empty load still checks the bridge instance after the SQLite
+            # read and lock wait. It does not make a native request.
+            loaded = load(missing)
+            if tuple(item.code for item in loaded) != missing:
+                raise ValueError('incomplete option discovery')
+            by_code.update((item.code, item) for item in loaded)
+            writes = []
+            for item in loaded:
+                if item.contract is not None:
+                    writes.append(self._detail_write('option_contracts', item.code, item.contract, started))
+                elif refresh or item.code in cached:
+                    # A valid new expiry must not be undone by older terms
+                    # when the refreshed row lacks e.g. its contract unit.
+                    writes.append(Write(Partition('option_contracts', item.code), (), FULL_START,
+                                        FULL_END, False, started))
+            dates = tuple(sorted({item.expiry for item in by_code.values() if item.expiry >= today}))
+            writes.append(Write(Partition('option_expiry_dates', underlying), dates, FULL_START, FULL_END,
+                                True, started, 'complete'))
+            self.repository.write(writes)
+            return tuple(by_code[code] for code in codes)
+
+    def option_chain(self, request):
+        # Chain discovery also replaces the complete expiry snapshot. Serialize
+        # with expiry reads before entering discovery or taking security locks.
+        with self.locks.hold(('option_expiry_dates', request.underlying)):
+            return self.option_source.get_option_chain(request)
 
     def underlyings(self, request):
         return self.snapshot(Partition('option_underlyings', ''), 'option_underlyings', request.refresh,
@@ -173,8 +245,9 @@ class PersistentData:
         def pack(rows):
             return ExpiryDates(today, rows)
         return self.snapshot(Partition('option_expiry_dates', request.underlying), 'option_expiry_dates', request.refresh,
-            lambda: self.call('options.get_expiry_dates', self.source.options.get_expiry_dates, replace(request, refresh=True)),
-            lambda result: result.dates, pack)
+            lambda: self.call('options.get_expiry_dates', self.option_source.get_expiry_dates, request),
+            lambda result: result.dates, pack,
+            stored_by_loader=isinstance(self.source.options, SupportsContractLookup))
 
     def bounds(self, request, context=None):
         today = (context or QueryTime(self.clock())).today

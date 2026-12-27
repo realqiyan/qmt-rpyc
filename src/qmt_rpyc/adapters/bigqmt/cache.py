@@ -14,7 +14,7 @@ class DiscoveryCache:
         self.values, self.pending = OrderedDict(), {}
         self.hits = self.misses = 0
 
-    def get(self, key, load, *, refresh=False):
+    def get(self, key, load, *, refresh=False, warm=False):
         with self.lock:
             now = self.clock()
             for old_key, (expires, _) in list(self.values.items()):
@@ -30,8 +30,7 @@ class DiscoveryCache:
             # for an older ordinary lookup to publish stale candidates.
             leader = flight is None or (refresh and not flight[1])
             if leader:
-                # Underlying scans must not warm previously unrequested chains.
-                publish = not refresh or previous is not None or flight is not None
+                publish = not refresh or warm or previous is not None or flight is not None
                 # Bound new keys, but always coalesce refreshes of keys that
                 # already have a slot. Otherwise two successful refreshes can
                 # publish out of order when unrelated reads fill the queue.
@@ -67,6 +66,13 @@ class DiscoveryCache:
         with self.lock:
             self.pending.clear()
             self.values.clear()
+
+    def discard_matching(self, matches):
+        with self.lock:
+            for key in self.pending.keys() | self.values.keys():
+                if matches(key):
+                    self.pending.pop(key, None)
+                    self.values.pop(key, None)
 
     def info(self):
         with self.lock:

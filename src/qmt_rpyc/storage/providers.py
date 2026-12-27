@@ -52,8 +52,8 @@ class Instruments:
 
 
 class Options:
-    def __init__(self, source, data):
-        self.source, self.data = source, data
+    def __init__(self, data):
+        self.data = data
 
     def get_contract_details(self, request: CachedCodesRequest) -> BatchResult[OptionContract]:
         return self.data.details(request, contracts=True)
@@ -62,7 +62,7 @@ class Options:
         return self.data.expiry_dates(request)
 
     def get_option_chain(self, request: OptionChainRequest) -> OptionChain:
-        return self.source.get_option_chain(request)
+        return self.data.option_chain(request)
 
 
 class Reference:
@@ -92,5 +92,5 @@ def decorate(source: Providers, repository, policies, **kwargs) -> Providers:
         capabilities[name] = Capability(True, capability.adapter_id,
             'persistent data; cache miss requires available source' if not capability.available else capability.reason)
     return replace(source, market=Market(source.market,data), instruments=Instruments(source.instruments,data),
-                   options=Options(source.options,data), reference=Reference(source.reference,data),
+                   options=Options(data), reference=Reference(source.reference,data),
                    financials=Financials(data), capabilities=Capabilities(capabilities))

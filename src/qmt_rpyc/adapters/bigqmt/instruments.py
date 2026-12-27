@@ -7,7 +7,6 @@ from typing import Callable, Mapping, Optional, Protocol, Sequence, Tuple
 from qmt_rpyc.adapters.errors import ItemFailure, ProviderError
 from qmt_rpyc.contracts.common import BatchResult, CachedCodesRequest, CodesRequest, RefreshRequest
 from qmt_rpyc.contracts.instruments import Instrument, TradingReference
-from qmt_rpyc.contracts.options import ExpiryDatesRequest
 from qmt_rpyc.market_time import market_today
 from . import conversions as v
 from .options import OptionsAdapter
@@ -61,7 +60,7 @@ class InstrumentsAdapter:
                 raise ProviderError('NOT_CONNECTED', '', 'bridge changed during underlying discovery')
             return ()
         def current(code):
-            return bool(self.options.get_expiry_dates(ExpiryDatesRequest(code, refresh=True)).dates)
+            return self.options.has_current_contracts(code)
         with ThreadPoolExecutor(max_workers=min(3, self.workers, len(codes))) as pool:
             available = tuple(pool.map(current, codes))
         if self.options.cache_token() != token:

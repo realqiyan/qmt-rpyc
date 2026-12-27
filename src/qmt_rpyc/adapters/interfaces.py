@@ -1,7 +1,7 @@
 """Typed provider interfaces; implementations need no RPC dependencies."""
 from dataclasses import dataclass
 from datetime import date
-from typing import Optional, Protocol, Tuple
+from typing import AbstractSet, Callable, Optional, Protocol, Tuple, runtime_checkable
 
 from qmt_rpyc.contracts.common import BatchResult, CachedCodesRequest, CodesRequest, EmptyRequest, RefreshRequest
 from qmt_rpyc.contracts.downloads import (
@@ -87,6 +87,27 @@ class OptionsProvider(Protocol):
 
     def get_contract_details(self, r: CachedCodesRequest) -> BatchResult[OptionContract]:
         ...
+
+
+@dataclass(frozen=True)
+class OptionCandidate:
+    """Discovery needs an expiry even if the full contract cannot be validated."""
+    code: str
+    expiry: date
+    contract: Optional[OptionContract] = None
+
+
+class ContractLookup(Protocol):
+    def __call__(self, underlying: str, today: date, codes: Tuple[str, ...], refresh: bool,
+                 load: Callable[[Tuple[str, ...]], Tuple[OptionCandidate, ...]]
+                 ) -> Tuple[OptionCandidate, ...]: ...
+
+
+@runtime_checkable
+class SupportsContractLookup(Protocol):
+    def with_contract_lookup(self, lookup: ContractLookup) -> OptionsProvider: ...
+
+    def invalidate_discovery(self, underlyings: AbstractSet[str]) -> None: ...
 
 
 class FinancialsProvider(Protocol):
