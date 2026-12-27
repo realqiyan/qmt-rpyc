@@ -99,12 +99,17 @@ class OptionsAdapter:
                     str(exc) if isinstance(exc, ItemFailure) else 'source item does not satisfy the contract'))
         return BatchResult(self._map(r.codes, one))
 
-    def _candidates(self, underlying, today):
+    def _candidates(self, underlying, today, refresh=False):
         token = self.cache_token()
-        value = self.cache.get(('options', token, today, underlying),
-                               lambda: self._load_candidates(underlying, today))
-        if self.cache_token() != token:
-            raise ProviderError('NOT_CONNECTED', '', 'bridge changed during option discovery')
+        def check_instance():
+            if self.cache_token() != token:
+                raise ProviderError('NOT_CONNECTED', '', 'bridge changed during option discovery')
+        def load():
+            value = self._load_candidates(underlying, today)
+            check_instance()
+            return value
+        value = self.cache.get(('options', token, today, underlying), load, refresh=refresh)
+        check_instance()
         return value
 
     def _load_candidates(self, underlying, today):
@@ -128,16 +133,9 @@ class OptionsAdapter:
             return code, v.day(row['ExpireDate'])
         return tuple((code, expiry) for code, expiry in self._map(codes, one) if expiry >= today)
 
-    def _fresh_candidates(self, underlying, today):
-        token = self.cache_token()
-        value = self._load_candidates(underlying, today)
-        if self.cache_token() != token:
-            raise ProviderError('NOT_CONNECTED', '', 'bridge changed during option discovery')
-        return value
-
     def get_expiry_dates(self, r: ExpiryDatesRequest) -> ExpiryDates:
         today = self.market_date()
-        candidates = self._fresh_candidates(r.underlying, today) if r.refresh else self._candidates(r.underlying, today)
+        candidates = self._candidates(r.underlying, today, refresh=r.refresh)
         return ExpiryDates(today, tuple(sorted({expiry for _, expiry in candidates})))
 
     def get_option_chain(self, r: OptionChainRequest) -> OptionChain:

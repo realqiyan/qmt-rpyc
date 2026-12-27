@@ -12,37 +12,42 @@ class DiscoveryCache:
         self.ttl, self.capacity, self.clock = ttl, capacity, clock
         self.lock = threading.Lock()
         self.values, self.pending = OrderedDict(), {}
-        self.generation = 0
         self.hits = self.misses = 0
 
-    def get(self, key, load):
+    def get(self, key, load, *, refresh=False):
         with self.lock:
             now = self.clock()
             for old_key, (expires, _) in list(self.values.items()):
                 if expires <= now:
                     del self.values[old_key]
-            if key in self.values:
+            previous = self.values.get(key)
+            if previous is not None and not refresh:
                 self.hits += 1
                 self.values.move_to_end(key)
-                return self.values[key][1]
-            generation = self.generation
-            flight_key = generation, key
-            future = self.pending.get(flight_key)
-            leader = future is None
+                return previous[1]
+            flight = self.pending.get(key)
+            # A forced read can join another forced read, but must not wait
+            # for an older ordinary lookup to publish stale candidates.
+            leader = flight is None or (refresh and not flight[1])
             if leader:
-                # Pending entries are bounded too; unrelated overflow calls
-                # can load normally but cannot enlarge the cache bookkeeping.
-                future = Future()
-                tracked = len(self.pending) < self.capacity
+                # Underlying scans must not warm previously unrequested chains.
+                publish = not refresh or previous is not None or flight is not None
+                # Bound new keys, but always coalesce refreshes of keys that
+                # already have a slot. Otherwise two successful refreshes can
+                # publish out of order when unrelated reads fill the queue.
+                tracked = previous is not None or flight is not None or len(self.pending) < self.capacity
+                flight = (Future(), refresh)
                 if tracked:
-                    self.pending[flight_key] = future
+                    self.pending[key] = flight
                 self.misses += 1
+        future, _ = flight
         if not leader:
             return future.result()
         try:
             value = load()
             with self.lock:
-                if generation == self.generation:
+                # clear() and newer refreshes detach older loads from this key.
+                if publish and self.pending.get(key) is flight:
                     self.values[key] = self.clock() + self.ttl, value
                     self.values.move_to_end(key)
                     while len(self.values) > self.capacity:
@@ -55,11 +60,12 @@ class DiscoveryCache:
         finally:
             if tracked:
                 with self.lock:
-                    self.pending.pop(flight_key, None)
+                    if self.pending.get(key) is flight:
+                        del self.pending[key]
 
     def clear(self):
         with self.lock:
-            self.generation += 1
+            self.pending.clear()
             self.values.clear()
 
     def info(self):

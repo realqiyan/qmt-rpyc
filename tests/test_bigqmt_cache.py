@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date
 from threading import Event
 
@@ -36,6 +36,100 @@ def test_expiry_and_chain_share_discovery_until_ttl_date_or_epoch_changes():
     epoch[0] = 'new_bridge'
     provider.get_expiry_dates(query)
     assert len(calls) == 4
+
+
+def test_fresh_expiries_replace_warm_chain_only_after_success():
+    reader = Reader()
+    calls = []
+    original = reader.get_option_details
+    reader.get_option_details = lambda codes: calls.append(tuple(codes)) or original(codes)
+    provider = OptionsAdapter(reader, market_date=lambda: date(2026, 9, 28))
+    refresh = ExpiryDatesRequest('510050.SH', refresh=True)
+    chain = OptionChainRequest('510050.SH', date(2026, 10, 28))
+    assert provider.get_option_chain(chain).contract_codes == ()
+
+    new_code = '10000004.SHO'
+    reader.codes.append(new_code)
+    reader.rows[new_code] = dict(reader.rows[reader.codes[0]], InstrumentID='10000004', ExpireDate=20261028)
+    assert chain.expiry_date in provider.get_expiry_dates(refresh).dates
+    assert provider.get_option_chain(chain).contract_codes == (new_code,)
+    assert len(calls) == 2
+
+    reader.rows[new_code]['OptUndlCode'] = 'other'
+    with pytest.raises(ValueError, match='underlying mismatch'):
+        provider.get_expiry_dates(refresh)
+    assert provider.get_option_chain(chain).contract_codes == (new_code,)
+    assert len(calls) == 3
+
+
+def test_fresh_expiries_supersede_inflight_chain():
+    reader = Reader()
+    entered, release = Event(), Event()
+    original = reader.get_option_codes
+    def load(underlying):
+        codes = list(original(underlying))
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(2)
+        return codes
+    reader.get_option_codes = load
+    provider = OptionsAdapter(reader, market_date=lambda: date(2026, 9, 28))
+    chain = OptionChainRequest('510050.SH', date(2026, 12, 23))
+    with ThreadPoolExecutor(1) as pool:
+        old = pool.submit(provider.get_option_chain, chain)
+        assert entered.wait(1)
+        reader.codes = []
+        try:
+            assert provider.get_expiry_dates(ExpiryDatesRequest('510050.SH', refresh=True)).dates == ()
+        finally:
+            release.set()
+        assert old.result().contract_codes
+    assert provider.get_option_chain(chain).contract_codes == ()
+
+
+@pytest.mark.parametrize('saturated', [False, True])
+def test_overlapping_forced_reads_share_one_successful_refresh(monkeypatch, saturated):
+    entered, joined = Event(), Event()
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout)
+
+    monkeypatch.setattr('qmt_rpyc.adapters.bigqmt.cache.Future', ObservedFuture)
+    cache = DiscoveryCache(capacity=1)
+    assert cache.get('key', lambda: 'old') == 'old'
+
+    def load():
+        entered.set()
+        assert joined.wait(2)
+        return 'fresh'
+
+    def redundant_load():
+        joined.set()
+        raise ValueError('second source read failed')
+
+    busy, release = Event(), Event()
+
+    def unrelated():
+        busy.set()
+        assert release.wait(3)
+        return 'other'
+
+    with ThreadPoolExecutor(2) as pool:
+        if saturated:
+            blocked = pool.submit(cache.get, 'other key', unrelated, refresh=True)
+            assert busy.wait(1)
+        try:
+            first = pool.submit(cache.get, 'key', load, refresh=True)
+            assert entered.wait(1)
+            assert cache.get('key', redundant_load, refresh=True) == 'fresh'
+            assert first.result() == 'fresh'
+        finally:
+            release.set()
+        if saturated:
+            assert blocked.result() == 'other'
+    assert cache.get('key', redundant_load) == 'fresh'
 
 
 def test_concurrent_refresh_is_single_flight_and_clear_does_not_repopulate_old_generation():
