@@ -33,6 +33,20 @@ def covered(day, intervals):
     return any(lo <= day <= hi for lo, hi in _validated(intervals))
 
 
+def covered_rows(rows, intervals, row_date):
+    """Filter date-ordered rows with one forward pass over sorted coverage."""
+    remaining = iter(sorted(_validated(intervals)))
+    current = next(remaining, None)
+    for row in rows:
+        day = row_date(row)
+        while current is not None and current[1] < day:
+            current = next(remaining, None)
+        if current is None:
+            return
+        if current[0] <= day:
+            yield row
+
+
 def covered_suffix(end, intervals):
     """Earliest bound continuously covered through end, or None."""
     cursor = end

@@ -20,6 +20,8 @@ from qmt_rpyc.contracts.options import OptionContract
 from qmt_rpyc.contracts.reference import DividendEvent
 from qmt_rpyc.transport import codec
 
+from .coverage import covered_suffix
+
 logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 _POOL_MAX = 16
@@ -85,7 +87,7 @@ class Dataset:
     @cached_property
     def select_sql(self):
         return ('SELECT ' + self.quoted_columns + ',updated_at FROM ' + self.table +
-                ' WHERE source_scope=? AND entity=? AND basis=? AND day BETWEEN ? AND ? ORDER BY day,position')
+                ' WHERE source_scope=? AND entity=? AND basis=? AND day BETWEEN ? AND ?')
 
     @cached_property
     def insert_sql(self):
@@ -354,7 +356,12 @@ class Repository:
     def _key(self, partition):
         return self.scope, partition.dataset, partition.entity, partition.basis
 
-    def read(self, partition, start, end, policy, now, state='', state_policy=None):
+    def read(self, partition, start, end, policy, now, state='', state_policy=None, count=None):
+        """Counted bars and sessions require a fresh, contiguous suffix.
+
+        An open count end reads through the latest proof, before the live tail.
+        Range reads still include observations for callers inspecting a snapshot.
+        """
         if not self._prepare():
             return None
         dataset = DATASETS[partition.dataset]
@@ -377,10 +384,27 @@ class Repository:
                     self._key(partition),
                 ).fetchall()
                 coverage = tuple((ordinal(a), ordinal(b)) for a, b, t in raw_coverage if is_valid(t))
-                records = db.execute(
-                    dataset.select_sql,
-                    (self.scope, partition.entity, partition.basis, start.toordinal(), end.toordinal()),
-                ).fetchall()
+                key = (self.scope, partition.entity, partition.basis)
+                if count is not None:
+                    if end is None:
+                        end = max((hi for _, hi in coverage), default=None)
+                    suffix = covered_suffix(end, coverage) if end is not None else None
+                    if suffix is None:
+                        return Snapshot((), coverage)
+                    start = max(start, suffix)
+                    # These datasets have at most one row per day. The span
+                    # also bounds a caller's arbitrary-size integer for SQLite.
+                    limit = min(count, (end - start).days + 1)
+                    records = db.execute(
+                        dataset.select_sql + ' ORDER BY day DESC,position DESC LIMIT ?',
+                        key + (start.toordinal(), end.toordinal(), limit),
+                    ).fetchall()
+                    records.reverse()
+                else:
+                    records = db.execute(
+                        dataset.select_sql + ' ORDER BY day,position',
+                        key + (start.toordinal(), end.toordinal()),
+                    ).fetchall()
                 rows = [decode_row(record) for record in records if is_valid(record[-1])]
                 updated = None
                 if state:

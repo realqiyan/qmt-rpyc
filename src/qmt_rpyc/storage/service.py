@@ -24,7 +24,7 @@ from qmt_rpyc.transport import codec
 
 from .adjustment import AdjustmentPolicy, FillPolicy, IncompleteCalendar, UnsupportedDerivation
 from .concurrency import PartitionLocks
-from .coverage import gaps, covered, covered_suffix
+from .coverage import gaps, covered, covered_rows
 from .repository import Partition, Write
 
 logger = logging.getLogger(__name__)
@@ -100,10 +100,10 @@ class PersistentData:
         with ThreadPoolExecutor(max_workers=min(self.workers, len(request.codes))) as pool:
             return BatchResult(tuple(pool.map(run, request.codes)))
 
-    def read(self, partition, start, end, category, state='', state_category=None, context=None):
+    def read(self, partition, start, end, category, state='', state_category=None, context=None, count=None):
         return self.repository.read(partition, start, end, self.policies[category],
                                     context.started if context else self.clock(),
-                                    state, self.policies[state_category] if state_category else None)
+                                    state, self.policies[state_category] if state_category else None, count)
 
     def snapshot(self, partition, category, refresh, load, unpack, pack, *, stored_by_loader=False):
         with self.locks.hold((partition.dataset, partition.entity)):
@@ -312,12 +312,14 @@ class PersistentData:
         # SQLite can never satisfy a calendar window that includes today.
         if not request.refresh and (category != 'trading_dates' or hi < context.today):
             count = getattr(request, 'count', None)
-            cached = self.read(partition, lo, hi, category, check, state_category, context)
+            cached = self.read(partition, lo, hi, category, check, state_category, context, count)
             if cached is not None:
-                hit = cached.state_updated is not None if check else not gaps(lo, hi, cached.coverage)
+                if count is not None:
+                    hit = len(cached.rows) == count
+                else:
+                    hit = cached.state_updated is not None if check else not gaps(lo, hi, cached.coverage)
                 if hit:
-                    rows = tuple(row for row in cached.rows if lo <= row_date(row) <= hi)
-                    return (rows[-count:] if count else rows), None
+                    return tuple(row for row in cached.rows if lo <= row_date(row) <= hi), None
         rows = tuple(load())
         if any(not start <= row_date(row) <= end for row in rows):
             raise ValueError('source result outside query interval')
@@ -383,16 +385,12 @@ class PersistentData:
 
     def _counted_dates(self, request, context):
         """Only a continuously covered suffix can supply the days before today."""
-        yesterday = context.today - DAY
-        cached = self.read(Partition('trading_dates', request.market), FULL_START, yesterday,
-                           'trading_dates', context=context)
-        if cached is None or len(cached.rows) < request.count - 1:
+        needed = request.count - 1
+        cached = self.read(Partition('trading_dates', request.market), FULL_START, context.today - DAY,
+                           'trading_dates', context=context, count=needed)
+        if cached is None or len(cached.rows) < needed:
             return None
-        suffix = covered_suffix(yesterday, cached.coverage)
-        rows = cached.rows[-(request.count - 1):]
-        if suffix is None or rows[0] < suffix:
-            return None
-        return rows + (context.today,)
+        return cached.rows + (context.today,)
 
     def _through_today(self, request, context):
         """Read at least today's session from the source, preserving open and counted windows."""
@@ -597,7 +595,11 @@ class PersistentData:
         if end > today or (request.count is None and request.start is None):
             return self._source_daily(request, events, event_proven, event_writes, context)
         partition = Partition('daily_bars', code)
-        cached = None if request.refresh else self.read(partition, start, end, 'daily_bars', context=context)
+        # A live count needs the suffix at the latest proven boundary. The
+        # remaining days, including today, are read from the source below.
+        cache_end = None if request.count is not None and end == today else end
+        cached = None if request.refresh else self.read(
+            partition, start, cache_end, 'daily_bars', context=context, count=request.count)
         history_end, tail_start = self.live_split(
             start, end, today, self.proven_end(cached.coverage) if cached else None)
         has_history = cached is not None and any(lo <= end and hi >= start for lo, hi in cached.coverage)
@@ -636,24 +638,21 @@ class PersistentData:
 
     def _history_bars(self, request, partition, start, end, tail, cached, context):
         """Closed-window rows from the given snapshot, with the writes that back them."""
-        coverage = cached.coverage if cached else ()
-        # Open/count queries cannot infer a beginning from the first stored bar,
-        # and rows outside this window belong to the tail read.
-        rows = tuple(row for row in cached.rows if start <= row.trade_date <= end
-                     and covered(row.trade_date, coverage)) if cached else ()
-        if request.count is not None and cached:
+        if request.count is not None:
             # The live tail already answers part of the count.
             needed = request.count - len(tail)
             if needed <= 0:
                 return History(tail[0].trade_date, (), (), True)
-            suffix = covered_suffix(end, coverage)
-            available = tuple(row for row in rows if suffix is not None and row.trade_date >= suffix)
-            if len(available) >= needed:
-                chosen = available[-needed:]
-                return History(chosen[0].trade_date, chosen, (), True)
-        missing = gaps(start, end, coverage)
-        if not missing or request.start is None:
-            return History(start, rows, (), not missing)
+            if len(cached.rows) < needed:
+                return History(start, (), (), False)
+            chosen = cached.rows[-needed:]
+            return History(chosen[0].trade_date, chosen, (), True)
+        missing = gaps(start, end, cached.coverage)
+        # A range read may include observations in gaps or beyond history_end.
+        window = (row for row in cached.rows if start <= row.trade_date <= end)
+        if not missing:
+            return History(start, tuple(window), (), True)
+        rows = tuple(covered_rows(window, cached.coverage, lambda row: row.trade_date))
         merged = {row.trade_date: row for row in rows}
         staged = []
         for lo,hi in missing:
