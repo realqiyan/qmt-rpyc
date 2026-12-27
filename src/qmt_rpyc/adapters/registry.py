@@ -23,8 +23,8 @@ class Adapter:
         factory = import_module(self.package + ".factory")
         return factory.create_providers(connection, workers, environment)
 
-    def create_debug(self, connection):
-        return import_module(self.package + ".debug").DebugGateway(connection)
+    def create_debug(self, connection, **kwargs):
+        return import_module(self.package + ".debug").DebugGateway(connection, **kwargs)
 
 
 ADAPTERS: Mapping[str, Adapter] = MappingProxyType({

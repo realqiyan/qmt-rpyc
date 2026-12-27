@@ -225,6 +225,7 @@ class Snapshot:
     rows: tuple
     coverage: tuple
     state_updated: Optional[datetime] = None
+    expired: bool = False
 
 
 def instant(text):
@@ -261,6 +262,27 @@ class Repository:
         with self._status_lock:
             return dict(enabled=True, degraded=self._error is not None, error=self._error,
                         read_failures=self.read_failures, write_failures=self.write_failures)
+
+    def statistics(self):
+        """Count this source's business rows on demand. File sizes cover all sources."""
+        if not self._initialized:
+            return dict(available=False)
+        try:
+            database_bytes = self.path.stat().st_size
+            with self.connection() as db:
+                db.execute('BEGIN')
+                rows = {
+                    name: db.execute('SELECT COUNT(*) FROM ' + dataset.table + ' WHERE source_scope=?',
+                                     (self.scope,)).fetchone()[0]
+                    for name, dataset in DATASETS.items()
+                }
+                try:
+                    wal_bytes = Path(str(self.path) + '-wal').stat().st_size
+                except FileNotFoundError:
+                    wal_bytes = 0
+            return dict(available=True, database_bytes=database_bytes, wal_bytes=wal_bytes, rows=rows)
+        except (OSError, sqlite3.Error):
+            return dict(available=False)
 
     def _failure(self, kind):
         logger.exception('Persistent data %s failed; preserving database', kind)
@@ -384,13 +406,16 @@ class Repository:
                     self._key(partition),
                 ).fetchall()
                 coverage = tuple((ordinal(a), ordinal(b)) for a, b, t in raw_coverage if is_valid(t))
+                expired = len(coverage) < len(raw_coverage) and any(
+                    b >= start.toordinal() and (end is None or a <= end.toordinal()) and not is_valid(ts)
+                    for a, b, ts in raw_coverage)
                 key = (self.scope, partition.entity, partition.basis)
                 if count is not None:
                     if end is None:
                         end = max((hi for _, hi in coverage), default=None)
                     suffix = covered_suffix(end, coverage) if end is not None else None
                     if suffix is None:
-                        return Snapshot((), coverage)
+                        return Snapshot((), coverage, expired=expired)
                     start = max(start, suffix)
                     # These datasets have at most one row per day. The span
                     # also bounds a caller's arbitrary-size integer for SQLite.
@@ -417,7 +442,8 @@ class Repository:
                         ts_dt = instant(value[0])
                         if state_policy is None or state_policy.valid(ts_dt, now):
                             updated = ts_dt
-                return Snapshot(tuple(rows), coverage, updated)
+                    expired = value is not None and updated is None
+                return Snapshot(tuple(rows), coverage, updated, expired)
         except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, codec.ProtocolError):
             self._failure('read')
             return None
@@ -446,6 +472,7 @@ class Repository:
                 coverage_by_entity = {}
                 rows_by_entity = {}
                 state_by_entity = {}
+                expired = set()
                 cols_sql = dataset.quoted_columns
                 table = dataset.table
                 scope = self.scope
@@ -461,6 +488,8 @@ class Repository:
                     for entity, a, b, ts in raw_cov:
                         if is_valid(ts):
                             coverage_by_entity.setdefault(entity, []).append((ordinal(a), ordinal(b)))
+                        elif not state and b >= start_ord and a <= end_ord:
+                            expired.add(entity)
                     records = db.execute(
                         'SELECT ' + cols_sql + ',updated_at,entity FROM ' + table +
                         ' WHERE source_scope=? AND basis=? AND day BETWEEN ? AND ? '
@@ -482,11 +511,14 @@ class Repository:
                                 ts_dt = instant(ts)
                                 if state_policy is None or state_policy.valid(ts_dt, now):
                                     state_by_entity[entity] = ts_dt
+                            if entity not in state_by_entity:
+                                expired.add(entity)
                 return {
                     entity: Snapshot(
                         tuple(rows_by_entity.get(entity, ())),
                         tuple(coverage_by_entity.get(entity, ())),
                         state_by_entity.get(entity),
+                        entity in expired,
                     )
                     for entity in unique_entities
                 }

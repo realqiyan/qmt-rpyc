@@ -1,7 +1,7 @@
 """Read-through application service over typed providers and business repositories."""
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import cached_property, partial
@@ -28,6 +28,7 @@ from .adjustment import AdjustmentPolicy, FillPolicy, IncompleteCalendar, Unsupp
 from .concurrency import PartitionLocks
 from .coverage import gaps, covered, covered_rows
 from .repository import Partition, Write
+from .stats import BarRead
 
 logger = logging.getLogger(__name__)
 FULL_START, FULL_END = date.min, date.max
@@ -53,6 +54,7 @@ class QueryTime:
 class BarQuery(QueryTime):
     """Per-security acquisition time and a calendar reader shared by this batch."""
     read_sessions: Callable[[TradingDatesRequest, QueryTime], Optional[tuple]]
+    trace: Optional[BarRead] = None
 
 
 @dataclass(frozen=True)
@@ -67,7 +69,7 @@ class History:
 
 class PersistentData:
     def __init__(self, source, repository, policies, workers=8, clock=utc_now,
-                 evidence=None, adjustment=None, fill=None):
+                 evidence=None, adjustment=None, fill=None, stats=None):
         self.source, self.repository, self.policies = source, repository, policies
         self.workers, self.clock = workers, clock
         self.evidence = evidence or ConservativeEvidence()
@@ -75,6 +77,22 @@ class PersistentData:
         self.fill = fill or FillPolicy()
         self.locks = PartitionLocks()
         self._today_sessions = {}
+        self.stats = stats
+
+    def _lookup(self, dataset, outcome):
+        if self.stats is not None:
+            self.stats.lookup(dataset, outcome)
+
+    def _source(self, dataset, reason):
+        return self.stats.source(dataset, reason) if self.stats is not None else nullcontext()
+
+    @staticmethod
+    def _miss_reason(cached):
+        if cached is None:
+            return 'read_error'
+        if cached.expired:
+            return 'expired'
+        return 'coverage' if cached.rows or cached.coverage else 'missing'
 
     def call(self, operation, method, request):
         capability = self.source.capabilities.operations[operation]
@@ -113,16 +131,24 @@ class PersistentData:
 
     def snapshot(self, partition, category, refresh, load, unpack, pack, *, stored_by_loader=False):
         with self.locks.hold((partition.dataset, partition.entity)):
+            reason = 'refresh'
             if not refresh:
                 cached = self.read(partition, FULL_START, FULL_END, category, 'complete')
+                reason = self._miss_reason(cached)
                 if cached is not None and cached.state_updated is not None:
                     try:
-                        return pack(cached.rows)
+                        result = pack(cached.rows)
                     except (ValueError, IndexError):
+                        reason = 'unverified'
                         logger.warning("Cached collection no longer satisfies its query semantics", exc_info=True)
+                    else:
+                        self._lookup(category, 'hit')
+                        return result
             # Start time is conservative if a source call crosses midnight.
             started = self.clock()
-            value = load()
+            self._lookup(category, 'miss')
+            with self._source(category, reason):
+                value = load()
             if isinstance(value, Failure) or stored_by_loader:
                 return value
             rows = tuple(unpack(value))
@@ -139,11 +165,25 @@ class PersistentData:
 
     def _cached_details(self, dataset, codes, refresh):
         if refresh or not codes:
-            return {}
+            return {}, 'refresh'
         snapshots = self.repository.read_many(
             dataset, codes, '', FULL_START, FULL_END, self.policies[dataset], self.clock(), 'complete')
-        return {code: cached.rows[0] for code, cached in (snapshots or {}).items()
-                if cached.state_updated is not None and len(cached.rows) == 1}
+        if snapshots is None:
+            return {}, 'read_error'
+        values = {}
+        reason = 'missing'
+        for code, cached in snapshots.items():
+            if cached.state_updated is not None and len(cached.rows) == 1:
+                values[code] = cached.rows[0]
+            elif cached.expired:
+                reason = 'expired'
+            elif reason == 'missing':
+                reason = self._miss_reason(cached)
+        return values, reason
+
+    def _detail_lookup(self, dataset, cached, missing):
+        if cached or missing:
+            self._lookup(dataset, 'hit' if not missing else 'partial_hit' if cached else 'miss')
 
     @staticmethod
     def _detail_write(dataset, code, value, started):
@@ -156,14 +196,16 @@ class PersistentData:
         if not request.codes:
             return BatchResult(())
         with self._detail_locks(request.codes):
-            cached = self._cached_details(dataset, request.codes, request.refresh)
+            cached, reason = self._cached_details(dataset, request.codes, request.refresh)
             results = {code: Success(code, value) for code, value in cached.items()}
             missing = tuple(code for code in request.codes if code not in cached)
+            self._detail_lookup(dataset, cached, missing)
             if missing:
                 started = self.clock()
                 query = replace(request, codes=missing, refresh=True)
                 try:
-                    loaded = self.call(operation,method,query)
+                    with self._source(dataset, reason):
+                        loaded = self.call(operation, method, query)
                 except (ValueError, TypeError, KeyError, codec.ProtocolError):
                     logger.warning('Persistent batch source validation failed',exc_info=True)
                     loaded = BatchResult(tuple(Failure(code,ItemError('INVALID_RESULT','source result failed validation'))
@@ -186,7 +228,7 @@ class PersistentData:
         # Individual contracts can disprove a previous grouping. Only a fresh
         # membership list can establish the complete replacement.
         current = {item.code: item.value for item in loaded.items if isinstance(item, Success)}
-        previous = self._cached_details('option_contracts', tuple(current), refresh=False)
+        previous, _ = self._cached_details('option_contracts', tuple(current), refresh=False)
         affected = set()
         for code, old in previous.items():
             new = current[code]
@@ -211,13 +253,17 @@ class PersistentData:
             started = self.clock()
             if market_day(started) != today:
                 raise ProviderError('SOURCE_ERROR', '', 'market day changed during option discovery')
-            cached = self._cached_details('option_contracts', codes, refresh)
+            cached, reason = self._cached_details('option_contracts', codes, refresh)
             by_code = {code: OptionCandidate(code, value.expiry_date, value)
                        for code, value in cached.items() if value.underlying == underlying}
             missing = tuple(code for code in codes if code not in by_code)
+            self._detail_lookup('option_contracts', by_code, missing)
+            if len(by_code) != len(cached):
+                reason = 'unverified'
             # An empty load still checks the bridge instance after the SQLite
             # read and lock wait. It does not make a native request.
-            loaded = load(missing)
+            with self._source('option_contracts', reason) if missing else nullcontext():
+                loaded = load(missing)
             if tuple(item.code for item in loaded) != missing:
                 raise ValueError('incomplete option discovery')
             by_code.update((item.code, item) for item in loaded)
@@ -307,7 +353,7 @@ class PersistentData:
             return None
 
     def range_read(self, partition, request, category, load, row_date, *, state='', state_category=None,
-                   context=None, window=None):
+                   context=None, window=None, calendar_tail=None):
         """Return rows and staged write; callers can atomically publish dependencies."""
         context = context or QueryTime(self.clock())
         start, end = self.bounds(request, context)
@@ -316,6 +362,7 @@ class PersistentData:
         lo, hi = window or (start, end)
         check = state if hi >= context.today else ''
         # SQLite can never satisfy a calendar window that includes today.
+        reason = 'refresh' if request.refresh else 'live'
         if not request.refresh and (category != 'trading_dates' or hi < context.today):
             count = getattr(request, 'count', None)
             cached = self.read(partition, lo, hi, category, check, state_category, context, count)
@@ -325,8 +372,14 @@ class PersistentData:
                 else:
                     hit = cached.state_updated is not None if check else not gaps(lo, hi, cached.coverage)
                 if hit:
+                    self._lookup(category, 'partial_hit' if calendar_tail == 'live' else 'hit')
                     return tuple(row for row in cached.rows if lo <= row_date(row) <= hi), None
-        rows = tuple(load())
+            reason = self._miss_reason(cached)
+        # A split calendar has one lookup. Its tail may either complete a miss
+        # from memory or require a separate source call after a history hit.
+        self._lookup(category, 'partial_hit' if calendar_tail == 'cached' else 'miss')
+        with self._source(category, reason):
+            rows = tuple(load())
         if any(not start <= row_date(row) <= end for row in rows):
             raise ValueError('source result outside query interval')
         if category == 'trading_dates':
@@ -373,12 +426,14 @@ class PersistentData:
             if (not request.refresh and session == today
                     and self.policies['trading_dates'].valid(observed, context.started)):
                 if start == today or request.count == 1:
+                    self._lookup('trading_dates', 'hit')
                     return (today,)
                 if request.start is not None:
-                    return self._closed_dates(replace(request, end=today - DAY), context) + (today,)
+                    return self._closed_dates(replace(request, end=today - DAY), context, tail='cached') + (today,)
                 if request.count is not None:
                     suffix = self._counted_dates(request, context)
                     if suffix is not None:
+                        self._lookup('trading_dates', 'hit')
                         return suffix
 
             rows = self._through_today(request, context)
@@ -409,24 +464,25 @@ class PersistentData:
             request.start, today, today, self.proven_end(cached.coverage) if cached else None)
         if history_end is None:
             return self._closed_dates(request, context)
-        rows = self._closed_dates(replace(request, end=history_end), context)
+        rows = self._closed_dates(replace(request, end=history_end), context, tail='live')
         tail, writes = self._tail_dates(request, partition, tail_start, today, context)
         self.repository.write(writes)
         return rows + tail
 
-    def _closed_dates(self, request, context):
+    def _closed_dates(self, request, context, tail=None):
         if request.end is None:
             request = replace(request, end=context.today)
         rows, write = self.range_read(Partition('trading_dates', request.market), request, 'trading_dates',
             lambda: self.call('market.get_trading_dates', self.source.market.get_trading_dates, request),
-            lambda day: day, context=context)
+            lambda day: day, context=context, calendar_tail=tail)
         self.repository.write((write,) if write else ())
         return rows
 
     def _tail_dates(self, request, partition, start, end, context):
         """The unproven calendar remainder; only its closed days are persisted."""
         query = replace(request, start=start, end=end, count=None)
-        rows = self.call('market.get_trading_dates', self.source.market.get_trading_dates, query)
+        with self._source('trading_dates', 'live'):
+            rows = self.call('market.get_trading_dates', self.source.market.get_trading_dates, query)
         if any(not start <= day <= end for day in rows):
             raise ValueError('source result outside query interval')
         closed = tuple(day for day in rows if day < context.today)
@@ -462,18 +518,22 @@ class PersistentData:
             query = replace(request, codes=(code,))
             start, end = self.bounds(query)
             values = {table: None for table in FINANCIAL_TABLES}
-            hit = not request.refresh
-            if hit:
+            reason = 'refresh'
+            if not request.refresh:
                 for table in request.tables:
                     cached = self.read(Partition(table, code, request.date_basis), start, end, 'financials')
                     if cached is None or gaps(start, end, cached.coverage):
-                        hit = False
+                        reason = self._miss_reason(cached)
                         break
                     values[table] = cached.rows
-            if hit:
-                return FinancialReports(**values)
+                else:
+                    self._lookup('financials', 'hit')
+                    return FinancialReports(**values)
+            # A single missing table reloads the security's entire requested set.
+            self._lookup('financials', 'miss')
             started = self.clock()
-            item = self.call('financials.get_reports', self.source.financials.get_reports, query).items[0]
+            with self._source('financials', reason):
+                item = self.call('financials.get_reports', self.source.financials.get_reports, query).items[0]
             if isinstance(item, Failure):
                 return item
             writes = []
@@ -510,9 +570,16 @@ class PersistentData:
                 return calendars[key]
 
         def one(code):
-            context = BarQuery(self.clock(), sessions)
+            trace = BarRead(self.stats) if self.stats is not None else None
+            context = BarQuery(self.clock(), sessions, trace)
             query = self.normalized(replace(request, codes=(code,)), code, context.today, listed)
-            return self._daily(query, context)
+            result = None
+            try:
+                result = self._daily(query, context)
+                return result
+            finally:
+                if trace is not None:
+                    trace.finish(result if isinstance(result, DailyBarSeries) else None)
         return self.batch(request, one)
 
     def listing_dates(self, codes):
@@ -626,6 +693,15 @@ class PersistentData:
         return Failure(code, ItemError(
             'SOURCE_ERROR', 'event_cutoff requires a locally derivable adjustment'))
 
+    def _read_bars(self, query, context, reason):
+        if context.trace is not None:
+            context.trace.fetched = True
+        with self._source('daily_bars', reason):
+            item = self.call('market.get_daily_bars', self.source.market.get_daily_bars, query).items[0]
+        if context.trace is not None and isinstance(item, Success):
+            context.trace.received(query, item.value.rows)
+        return item
+
     def _daily(self, request, context):
         """Verified history up to what the cache proves, then the unproven remainder."""
         code = request.codes[0]
@@ -647,8 +723,11 @@ class PersistentData:
             # A cold query already needs the full window. Do not read it twice
             # when the response turns out to have unprovable coverage.
             # Never promote an incomplete replacement over known good history.
+            reason = 'refresh' if request.refresh else 'live' if end == today else self._miss_reason(cached)
             return self._source_daily(request, events, event_proven, event_writes, context,
-                                      allow_segments=request.refresh or cached is not None)
+                                      reason=reason, allow_segments=request.refresh or cached is not None)
+        if context.trace is not None:
+            context.trace.cached(covered_rows(cached.rows, cached.coverage, lambda row: row.trade_date))
         # Closed count queries resolve their actual suffix start in _history_bars;
         # _answer checks support against that boundary instead of date.min.
         if tail_start is not None and request.count is None and not self.derivable(request, events, start, end):
@@ -704,7 +783,7 @@ class PersistentData:
         for lo,hi in missing:
             query = replace(request, start=lo, end=hi, count=None, adjustment='none', fill_data=False,
                             event_cutoff=None)
-            item = self.call('market.get_daily_bars', self.source.market.get_daily_bars, query).items[0]
+            item = self._read_bars(query, context, 'coverage')
             if isinstance(item, Failure):
                 return item
             raw = item.value.rows
@@ -746,7 +825,7 @@ class PersistentData:
         """
         lo, hi = missing[0][0], missing[-1][1]
         query = replace(request, start=lo, end=hi, adjustment='none', fill_data=False, event_cutoff=None)
-        item = self.call('market.get_daily_bars', self.source.market.get_daily_bars, query).items[0]
+        item = self._read_bars(query, context, 'coverage')
         if isinstance(item, Failure):
             return item
         fresh = {row.trade_date: row for row in item.value.rows}
@@ -786,7 +865,7 @@ class PersistentData:
         """The unproven remainder, read once; only its closed part is persisted."""
         query = replace(request, start=start, end=end, count=None, adjustment='none', fill_data=False,
                         event_cutoff=None)
-        item = self.call('market.get_daily_bars', self.source.market.get_daily_bars, query).items[0]
+        item = self._read_bars(query, context, 'live')
         if isinstance(item, Failure):
             return item, ()
         rows = item.value.rows
@@ -841,7 +920,10 @@ class PersistentData:
             except UnsupportedDerivation:
                 if request.event_cutoff is not None:
                     return self._cutoff_failure(code)
-                return self._source_answer(request, writes)
+                return self._source_answer(request, writes, context)
+            if context.trace is not None:
+                # A cached price can anchor a fill even if count later trims it.
+                context.trace.used_history = bool(history.rows and context.trace.known_before_read)
             return result
         if (request.adjustment == 'front'
                 and self.relevant_events(request, events, start, end)
@@ -850,7 +932,7 @@ class PersistentData:
             # raw window again cannot prove front safe; keep the original query.
             if request.event_cutoff is not None:
                 return self._cutoff_failure(code)
-            return self._source_answer(request, writes)
+            return self._source_answer(request, writes, context)
         # Unknown filling/event cases use the exact original query; no partial concatenation.
         return self._source_daily(request, events, event_proven, writes, context)
 
@@ -878,7 +960,7 @@ class PersistentData:
             except IncompleteCalendar:
                 if request.event_cutoff is None or self.evidence.market_for(request.codes[0]) is None:
                     raise
-                dates = self._verified_fill_dates(request, start, rows)
+                dates = self._verified_fill_dates(request, start, rows, context)
                 adjusted = self.fill.derive(adjusted, dates, True)
         if request.count is not None:
             # A counted request counts filled rows too, so the trim follows the filling.
@@ -893,7 +975,7 @@ class PersistentData:
         self.repository.write(writes)
         return result
 
-    def _verified_fill_dates(self, request, start, rows):
+    def _verified_fill_dates(self, request, start, rows, context):
         """A cutoff rules out the source's latest adjustment. Verify the source's
         unadjusted fill against the actual bars before using just its dates.
         A counted query needs the real anchor even if filling trims it away.
@@ -901,7 +983,7 @@ class PersistentData:
         query = replace(request, adjustment='none', event_cutoff=None)
         if rows and request.count is not None:
             query = replace(query, start=start, count=None)
-        item = self.call('market.get_daily_bars', self.source.market.get_daily_bars, query).items[0]
+        item = self._read_bars(query, context, 'fallback')
         if isinstance(item, Failure):
             raise UnsupportedDerivation('source cannot verify fill dates')
         dates = tuple(row.trade_date for row in item.value.rows)
@@ -909,7 +991,7 @@ class PersistentData:
             raise UnsupportedDerivation('source fill disagrees with actual daily bars')
         return dates
 
-    def _source_daily(self, request, events, event_proven, writes, context, *, allow_segments=False):
+    def _source_daily(self, request, events, event_proven, writes, context, *, reason='fallback', allow_segments=False):
         """Answer from the source.
 
         The unadjusted series is the only shape this bridge stores, so a request it can
@@ -931,14 +1013,14 @@ class PersistentData:
         if request.event_cutoff is not None and not (derivable or deferred_count_front):
             return self._cutoff_failure(request.codes[0])
         if not (derivable or deferred_count_front or request.refresh):
-            return self._source_answer(request, writes)
-        raw = self.call('market.get_daily_bars', self.source.market.get_daily_bars, raw_request).items[0]
+            return self._source_answer(request, writes, context, reason)
+        raw = self._read_bars(raw_request, context, reason)
         if isinstance(raw, Failure):
             return raw
         if not raw.value.rows and request.fill_data and request.event_cutoff is None:
             # Only the source can supply the price preceding a fully suspended
             # window. An empty raw window also establishes no reusable coverage.
-            return self._source_answer(request, writes)
+            return self._source_answer(request, writes, context)
         if request.count is not None:
             # A counted read has no beginning of its own: its span is the rows it
             # returned, which is what event checks, filling, and the trim work over.
@@ -962,11 +1044,11 @@ class PersistentData:
             except UnsupportedDerivation:
                 if request.event_cutoff is not None:
                     return self._cutoff_failure(request.codes[0])
-        return self._source_answer(request, staged)
+        return self._source_answer(request, staged, context)
 
-    def _source_answer(self, request, writes):
+    def _source_answer(self, request, writes, context, reason='fallback'):
         """Whatever the source returns for the request as asked, with staged writes."""
-        item = self.call('market.get_daily_bars', self.source.market.get_daily_bars, request).items[0]
+        item = self._read_bars(request, context, reason)
         if isinstance(item, Failure):
             return item
         self.repository.write(writes)

@@ -177,6 +177,40 @@ def test_each_fully_recovered_gap_is_reused_while_another_remains_unknown(market
     assert bar_calls(source) == [(missing[-1], missing[-1])]
 
 
+def test_daily_stats_count_a_cached_stretch_between_two_holes_only_once(market):
+    from qmt_rpyc.storage.stats import CacheStats
+
+    source, data, _ = market
+    data.stats = CacheStats()
+    source.rows = tuple(r for r in source.rows if r.trade_date not in (START + DAY, END - DAY))
+    first = data.daily_bars(WEEK).require_all()
+    assert data.daily_bars(WEEK).require_all() == first
+    data.daily_bars(replace(WEEK, start=START, end=START)).require_all()
+    data.daily_bars(replace(WEEK, refresh=True)).require_all()
+    counts = data.stats.snapshot(data.repository)['datasets']['daily_bars']
+    assert (counts['hits'], counts['partial_hits'], counts['misses']) == (1, 1, 2)
+    assert counts['source_reasons'] == {'missing': 1, 'coverage': 1, 'refresh': 1}
+    assert counts['source_calls'] == 3 and counts['source_time_ms'] > 0
+    assert counts['duplicate_rows'] == 1
+
+
+def test_daily_stats_record_source_errors_and_do_not_count_expired_prices_as_duplicates(market):
+    from qmt_rpyc.storage.stats import CacheStats
+
+    source, data, now = market
+    data.stats = CacheStats()
+    data.policies = dict(data.policies, daily_bars=Freshness('ttl', 30))
+    data.daily_bars(WEEK).require_all()
+    now[0] += timedelta(seconds=30)
+    source.fail = True
+    assert data.daily_bars(WEEK).items[0].status == 'error'
+    source.fail = False
+    data.daily_bars(WEEK).require_all()
+    counts = data.stats.snapshot(data.repository)['datasets']['daily_bars']
+    assert counts['misses'] == 3 and counts['duplicate_rows'] == 0
+    assert counts['source_reasons'] == {'missing': 1, 'expired': 2}
+
+
 def test_left_weekend_extension_requires_a_proven_prior_session(market):
     source, data, _ = market
     data.trading_dates(TradingDatesRequest('SH', START, MONDAY))
@@ -210,6 +244,39 @@ def test_calendar_start_is_not_evidence_for_empty_prefix(market, seed):
 
     source.get_daily_bars = read
     assert data.daily_bars(replace(base, start=END)).require_all()[CODE].rows == (halted, bar(MONDAY))
+
+
+def test_stats_count_an_anchor_even_if_count_trims_it(market):
+    from qmt_rpyc.storage.stats import CacheStats
+
+    source, data, _ = market
+    source.rows = (bar(MONDAY, 12.),)
+    source.get_trading_dates = lambda q: tuple(day for day in (MONDAY, MONDAY + DAY)
+                                                if q.start <= day <= q.end)
+    data.daily_bars(DailyBarsQuery((CODE,), MONDAY, MONDAY)).require_all()
+    data.stats = CacheStats()
+    last = data.daily_bars(DailyBarsQuery((CODE,), count=1)).require_all()[CODE].rows
+    assert last[0].close == 12. and last[0].source_suspension_flag == 1
+    assert data.stats.snapshot(data.repository)['datasets']['daily_bars']['partial_hits'] == 1
+
+
+def test_stats_whole_fallback_never_counts_a_replaced_day_as_reused(market):
+    from qmt_rpyc.storage.stats import CacheStats
+
+    source, data, _ = market
+    initial = source.rows
+    calendar = source.get_trading_dates
+    gap = START + 2 * DAY
+    source.get_trading_dates = lambda q: tuple(d for d in calendar(q) if d != gap)
+    source.rows = tuple(r for r in initial if r.trade_date != gap)
+    data.daily_bars(WEEK).require_all()
+    source.get_trading_dates = calendar
+    data.trading_dates(TradingDatesRequest('SH', START, END, refresh=True))
+    source.rows = tuple(bar(r.trade_date, 15.) for r in initial if r.trade_date != START + DAY)
+    data.stats = CacheStats()
+    rows = data.daily_bars(WEEK).require_all()[CODE].rows
+    assert rows[1].close == 15. and rows[1].source_suspension_flag == 1
+    assert data.stats.snapshot(data.repository)['datasets']['daily_bars']['misses'] == 1
 
 
 def test_verified_weekend_prefix_survives_restart_offline(market):

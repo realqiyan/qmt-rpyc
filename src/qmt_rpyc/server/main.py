@@ -134,15 +134,18 @@ def start_server(cfg, tls=None, runtime=None):
         from qmt_rpyc.storage.policy import StorageConfig
         from qmt_rpyc.storage.repository import Repository
         from qmt_rpyc.storage.providers import decorate
+        from qmt_rpyc.storage.stats import CacheStats
         storage_config = StorageConfig.from_config(cfg, default_server_dir())
         repository = Repository(storage_config.path, storage_config.source_scope, storage_config.busy_timeout)
         resources.callback(repository.close)
         dm = DownloadTaskManager(max_workers=2)
         resources.callback(dm.shutdown)
         source = adapter.create_providers(cm, workers)
+        debug_enabled = cfg.get('debug', False)
+        stats = CacheStats() if debug_enabled and auth_key is not None else None
         providers = decorate(
             source, repository, storage_config.policies, workers=workers,
-            evidence=adapter.coverage(source.market),
+            evidence=adapter.coverage(source.market), stats=stats,
         )
 
         def health():
@@ -150,11 +153,12 @@ def start_server(cfg, tls=None, runtime=None):
             result['persistent_data'] = repository.health()
             return result
 
+        cache_stats = (lambda: stats.snapshot(repository)) if stats is not None else None
         service = build_service(
             providers, dm, health,
             require_auth=auth_key is not None,
             gate=runtime.gate if runtime else None,
-            debug_handler=adapter.create_debug(cm) if cfg.get('debug', False) else None,
+            debug_handler=adapter.create_debug(cm, cache_stats=cache_stats) if debug_enabled else None,
         )
 
         authenticator = (

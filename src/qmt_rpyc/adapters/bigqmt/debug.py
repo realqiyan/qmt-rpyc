@@ -4,8 +4,12 @@ from qmt_rpyc.transport.codec import dumps, loads
 
 
 class DebugGateway:
-    def __init__(self, connection):
+    def __init__(self, connection, *, cache_stats=None):
         self.connection = connection
+        self.cache_stats = cache_stats
+        self.bridge_targets = ('bridge.health', 'bridge.transport', 'bridge.cache_info', 'bridge.clear_cache')
+        if cache_stats is not None:
+            self.bridge_targets += ('bridge.cache_stats',)
 
     def __call__(self, payload):
         phase = 'pre_execution'
@@ -17,8 +21,11 @@ class DebugGateway:
                 raise ValueError('invalid debug request')
             target, action = request.get('target'), request.get('action')
             if type(target) is str and target.startswith('bridge.'):
-                names = ('bridge.health', 'bridge.transport', 'bridge.cache_info', 'bridge.clear_cache')
-                if target not in names or action not in ('describe', 'call') or request.get('args') or request.get('kwargs'):
+                if target == 'bridge.cache_stats' and self.cache_stats is None:
+                    raise ValueError('bridge.cache_stats requires authenticated debug access')
+                if target not in self.bridge_targets or action not in ('describe', 'call'):
+                    raise ValueError('invalid bridge diagnostic')
+                if request.get('args', []) != [] or request.get('kwargs', {}) != {}:
                     raise ValueError('bridge diagnostics take no arguments')
                 if action == 'describe':
                     data = dict(target=target, callable=True, signature='()', call_allowed=True)
@@ -26,6 +33,8 @@ class DebugGateway:
                     data = self.connection.get_health_status()
                 elif target == 'bridge.transport':
                     data = self.connection.transport.diagnostics()
+                elif target == 'bridge.cache_stats':
+                    data = self.cache_stats()
                 else:
                     if target == 'bridge.clear_cache':
                         self.connection.discovery_cache.clear()
@@ -34,7 +43,7 @@ class DebugGateway:
             phase = 'sdk_execution'
             result = self.connection.transport.request('debug', {'request': request})
             if action == 'describe' and target is None and result.get('status') == 'ok':
-                result['data']['bridge_targets'] = ['bridge.health', 'bridge.transport', 'bridge.cache_info', 'bridge.clear_cache']
+                result['data']['bridge_targets'] = list(self.bridge_targets)
             return dumps(result)
         except Exception as exc:
             if isinstance(exc, ProviderError):
